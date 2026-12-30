@@ -4193,6 +4193,26 @@ List<HumanVerificationCategory> verificationSiteCategories(
   // gimyai (Chen 2026-12-21): only the six site-nav categories;
   // 類型/地區/年份/排序 filter links belong to 排序與篩選.
   const gimyaiOrder = ['電視劇', '短劇', '電影', '動漫', '綜藝', '漫劇'];
+  // 劇兔 (Chen 2026-12-30 screenshot): exactly the site nav
+  // categories in site order; 全部 is the homepage listing.
+  // 類型/地區/年份/排序 filter links belong to 排序與篩選.
+  const gitubeOrder = [
+    '全部',
+    '電視劇',
+    '短劇',
+    '電影',
+    '動漫',
+    '綜藝',
+    '陸劇',
+    '韓劇',
+    '美劇',
+    '日劇',
+    '台劇',
+    '港劇',
+    '海外劇',
+    '紀錄片',
+    'AI短劇',
+  ];
   final allowOrder = switch (config.sourceId) {
     'ppnix' => ppnixOrder,
     'getav' => getavOrder,
@@ -4200,6 +4220,7 @@ List<HumanVerificationCategory> verificationSiteCategories(
     'javrate' => javrateOrder,
     'huaduys' => huaduysOrder,
     'gimyai' => gimyaiOrder,
+    'xykk' => gitubeOrder,
     _ => const <String>[],
   };
   for (final row in rows) {
@@ -4307,7 +4328,9 @@ List<HumanVerificationCategory> verificationSiteCategories(
             config.sourceId == 'huaduys' ||
             // gimyai listings are /explore/{type}-….html shapes
             // the generic check refuses; label allowlist gates.
-            config.sourceId == 'gimyai') &&
+            config.sourceId == 'gimyai' ||
+            // gitube listings are /browse/{type}.html shapes.
+            config.sourceId == 'xykk') &&
         verificationIsSourceUrl(config, url) &&
         !RegExp(
           r'/(vod/detail/id/\d+|vod/play/id/\d+|voddetail/?\d+|vodplay/\d+|play/)',
@@ -4380,6 +4403,7 @@ List<HumanVerificationCategory> verificationSiteCategories(
           'gimyai',
           '5lxtv',
           'huaduys',
+          'xykk',
         }.contains(config.sourceId)) {
       final have = out.map((c) => c.name).toSet();
       final urls = out.map((c) => c.url).toSet();
@@ -4413,7 +4437,9 @@ List<HumanVerificationCategory> verificationSiteCategories(
           allowOrder.indexOf(a.name).compareTo(allowOrder.indexOf(b.name)),
     );
   }
-  if (config.sourceId == 'ppnix' || config.sourceId == 'gimyai') {
+  if (config.sourceId == 'ppnix' ||
+      config.sourceId == 'gimyai' ||
+      config.sourceId == 'xykk') {
     // 全部 is the landing listing even when the nav harvest did
     // not surface it; 電影/電視劇 must both be present to adopt.
     final names = out.map((c) => c.name).toSet();
@@ -5821,6 +5847,131 @@ List<(String, List<HumanVerificationCategory>)> verificationGimyaiFilterGroups(
   ];
 }
 
+
+/// 劇兔 排序與篩選 groups for one chip (Chen 2026-12-30:
+/// subcategories into the panel): site order 類型/地區/年份/
+/// 排序， filter listing /filter/{type}-{area}-{by}------{page}
+/// ---{year}.html (12 dash fields, evidenced by indexed
+/// /filter/2--time---------.html and /filter/14-----------.html).
+/// Picking an option loads that filtered listing; it never
+/// becomes a chip. Type ids mirror the seed categories.
+List<(String, List<HumanVerificationCategory>)> verificationGitubeFilterGroups(
+  String category, {
+  int currentYear = 2026,
+}) {
+  const typeIds = {
+    '電視劇': '2',
+    '短劇': '34',
+    '電影': '1',
+    '動漫': '4',
+    '綜藝': '29',
+    '陸劇': '13',
+    '韓劇': '20',
+    '美劇': '16',
+    '日劇': '15',
+    '台劇': '14',
+    '港劇': '21',
+    '海外劇': '31',
+    '紀錄片': '22',
+    'AI短劇': '38',
+  };
+  final context = typeIds.containsKey(category) ? category : '電視劇';
+  String filter({
+    String? type,
+    String area = '',
+    String by = '',
+    String year = '',
+  }) {
+    final fields = List<String>.filled(12, '');
+    fields[0] = type ?? typeIds[context]!;
+    fields[1] = area;
+    fields[2] = by;
+    fields[11] = year;
+    return 'https://gitube.tv/filter/${fields.join('-')}.html';
+  }
+
+  const seriesTypes = [
+    ('13', '陸劇'),
+    ('20', '韓劇'),
+    ('16', '美劇'),
+    ('15', '日劇'),
+    ('14', '台劇'),
+    ('21', '港劇'),
+    ('31', '海外劇'),
+  ];
+  const movieTypes = [
+    ('11', '劇情片'),
+    ('6', '動作片'),
+    ('9', '科幻片'),
+    ('7', '喜劇片'),
+    ('10', '恐怖片'),
+    ('8', '愛情片'),
+    ('12', '戰爭片'),
+    ('24', '動畫電影'),
+  ];
+  final types = switch (context) {
+    '電影' => movieTypes,
+    '動漫' || '綜藝' || '短劇' || 'AI短劇' || '紀錄片' =>
+      const <(String, String)>[],
+    _ => seriesTypes,
+  };
+  const areas = [
+    '中國大陸',
+    '大陸',
+    '韓國',
+    '日本',
+    '台灣',
+    '香港',
+    '美國',
+    '歐美',
+    '泰國',
+    '英國',
+    '法國',
+    '新加坡',
+    '越南',
+    '其他',
+  ];
+  return [
+    (
+      '類型',
+      [
+        HumanVerificationCategory('全部', filter()),
+        for (final (id, name) in types)
+          HumanVerificationCategory(name, filter(type: id)),
+      ],
+    ),
+    (
+      '地區',
+      [
+        HumanVerificationCategory('全部', filter()),
+        for (final area in areas)
+          HumanVerificationCategory(
+            area,
+            filter(area: Uri.encodeComponent(area)),
+          ),
+      ],
+    ),
+    (
+      '年份',
+      [
+        HumanVerificationCategory('全部', filter()),
+        for (var year = currentYear + 1; year >= 2016; year--)
+          HumanVerificationCategory('$year', filter(year: '$year')),
+      ],
+    ),
+    (
+      '排序',
+      [
+        HumanVerificationCategory('全部', filter()),
+        HumanVerificationCategory('按更新', filter(by: 'time')),
+        HumanVerificationCategory('按上架', filter(by: 'time_add')),
+        HumanVerificationCategory('週人氣', filter(by: 'hits_week')),
+        HumanVerificationCategory('總人氣', filter(by: 'hits')),
+      ],
+    ),
+  ];
+}
+
 /// Which category a stored/selected name resolves to after the
 /// chip list changes (site extraction replacing the seed, or an old
 /// 全部/最新 selection from a previous build): exact name first,
@@ -6825,7 +6976,7 @@ bool verificationGetavPosterWait({
     sourceId == 'getav' &&
     itemCount >= 3 &&
     withCover * 20 < itemCount * 19 &&
-    waits < 3;
+    waits < 2;
 
 /// Identity of one extracted catalog page for stability
 /// judging: every work address plus how many carry a poster,
@@ -16627,6 +16778,12 @@ class _HumanVerificationCatalogViewState
           currentYear: DateTime.now().year,
         );
       }
+      if (widget.sourceId == 'xykk') {
+        _filterGroups = verificationGitubeFilterGroups(
+          _selectedCategory,
+          currentYear: DateTime.now().year,
+        );
+      }
       // xo: open NOW on whatever is known (seed skeleton / last
       // harvest) and let the harvest fill the sheet in place.
       // The old flow awaited the harvest before showing
@@ -17585,7 +17742,7 @@ class _HumanVerificationCatalogViewState
           sourceId: widget.sourceId,
           pending: verificationCapFetchPending(data),
           waits: _getavCapFetchWaits,
-          maxWaits: 2,
+          maxWaits: 1,
         )) {
       _getavCapFetchWaits++;
       setState(() => _status = '作品已載入，正在等待海報…');
@@ -17783,7 +17940,9 @@ class _HumanVerificationCatalogViewState
                 attempt < 40);
         attempt++
       ) {
-        await Future<void>.delayed(const Duration(milliseconds: 700));
+        await Future<void>.delayed(
+          Duration(milliseconds: widget.sourceId == 'getav' ? 350 : 700),
+        );
         if (generation != _catalogNavGeneration) return;
         final data = await _extract(_extractCardsJs);
         if (generation != _catalogNavGeneration) return;
@@ -18015,7 +18174,7 @@ class _HumanVerificationCatalogViewState
             sourceId: widget.sourceId,
             stablePolls: getavStablePolls,
             attempt: attempt,
-            maxAttempt: 10,
+            maxAttempt: 6,
           )) {
             unawaited(_scrollCatalogForLazy());
             continue;
@@ -18032,7 +18191,7 @@ class _HumanVerificationCatalogViewState
               sourceId: widget.sourceId,
               pending: verificationCapFetchPending(data),
               waits: getavCapFetchWaits,
-              maxWaits: 3,
+              maxWaits: 2,
             )) {
           getavCapFetchWaits++;
           unawaited(_scrollCatalogForLazy());
@@ -18469,7 +18628,7 @@ class _HumanVerificationCatalogViewState
             sourceId: widget.sourceId,
             pending: verificationCapFetchPending(data),
             waits: capFetchWaits,
-            maxWaits: 12,
+            maxWaits: 6,
           )) {
         capFetchWaits++;
         if (maxAttempts < 40) maxAttempts = 40;
@@ -22120,6 +22279,7 @@ class _HumanVerificationCatalogViewState
             trailing:
                 widget.sourceId == 'ppnix' ||
                     widget.sourceId == 'gimyai' ||
+                    widget.sourceId == 'xykk' ||
                     // xo: always reachable — the panel opens on
                     // the seed skeleton / last harvest and fills
                     // in, instead of the button appearing only

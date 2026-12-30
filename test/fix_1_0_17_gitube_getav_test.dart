@@ -42,16 +42,70 @@ void main() {
       final config = humanVerificationConfigs['xykk']!;
       expect(config.detailUrlTemplate, 'https://gitube.tv/title/{id}.html');
     });
+
+    test('categories match Chen screenshot nav order', () {
+      final config = humanVerificationConfigs['xykk']!;
+      expect(config.categories.map((c) => c.name).toList(), [
+        '全部',
+        '電視劇',
+        '短劇',
+        '電影',
+        '動漫',
+        '綜藝',
+        '陸劇',
+        '韓劇',
+        '美劇',
+        '日劇',
+        '台劇',
+        '港劇',
+        '海外劇',
+        '紀錄片',
+        'AI短劇',
+      ]);
+      expect(
+        config.categories.firstWhere((c) => c.name == '台劇').url,
+        'https://gitube.tv/browse/14.html',
+      );
+    });
+
+    test('site harvest keeps nav categories, drops filter links', () {
+      final config = humanVerificationConfigs['xykk']!;
+      final site = verificationSiteCategories(config, [
+        {'name': '電視劇', 'url': 'https://gitube.tv/browse/2.html'},
+        {'name': '電影', 'url': 'https://gitube.tv/browse/1.html'},
+        {'name': '陸劇', 'url': 'https://gitube.tv/browse/13.html'},
+        {'name': '2026', 'url': 'https://gitube.tv/filter/2-----------2026.html'},
+        {'name': '排行榜', 'url': 'https://gitube.tv/rank.html'},
+      ]);
+      expect(site.map((c) => c.name), containsAll(['全部', '電視劇', '電影', '陸劇', '台劇']));
+      expect(site.map((c) => c.name), isNot(contains('2026')));
+    });
+
+    test('filter groups carry subcategories', () {
+      final groups = verificationGitubeFilterGroups('電視劇');
+      expect(groups.map((g) => g.$1), ['類型', '地區', '年份', '排序']);
+      final types = groups.first.$2;
+      expect(types.map((c) => c.name), containsAll(['陸劇', '韓劇', '港劇']));
+      expect(
+        types.firstWhere((c) => c.name == '陸劇').url,
+        'https://gitube.tv/filter/13-----------.html',
+      );
+      final sorts = groups.last.$2;
+      expect(
+        sorts.firstWhere((c) => c.name == '按更新').url,
+        'https://gitube.tv/filter/2--time---------.html',
+      );
+    });
   });
 
   group('getav wait bounds (speed)', () {
-    test('poster wait ends after 3 polls, not 6', () {
+    test('poster wait ends after 2 polls', () {
       expect(
         verificationGetavPosterWait(
           sourceId: 'getav',
           itemCount: 12,
           withCover: 2,
-          waits: 2,
+          waits: 1,
         ),
         isTrue,
       );
@@ -60,7 +114,7 @@ void main() {
           sourceId: 'getav',
           itemCount: 12,
           withCover: 2,
-          waits: 3,
+          waits: 2,
         ),
         isFalse,
       );

@@ -281,10 +281,16 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
   // never parse it. It joins the WebView path like ppnix:
   // selecting 劇兔 verifies in place and the catalog
   // auto-loads; id stays 'xykk' so favorites/order survive.
-  // Category ids from search-index evidence 2026-12-30:
-  // /browse/2.html + /filter/2-… = 電視劇， /filter/4-… =
-  // 動漫； 電影/綜藝 ids 1/3 follow the same MacCMS type
-  // order and stay device-pending. Search/detail shapes
+  // Chips are the site nav in Chen's 2026-12-30 screenshot
+  // order （電視劇/短劇/電影/動漫/綜藝/陸劇/韓劇/美劇/日劇/台劇/
+  // 港劇/海外劇/紀錄片/AI短劇） after 全部 (the homepage
+  // listing). Type ids: 電視劇2/陸劇13/台劇14/日劇15/韓劇20/
+  // 港劇21 from search-index evidence; the rest follow the
+  // same MacCMS type scheme and the in-WebView nav harvest
+  // (verificationSiteCategories xykk allowlist) overrides
+  // any seed the site spells differently. 類型/地區/年份/排序
+  // subcategories live in 排序與篩選
+  // (verificationGitubeFilterGroups), never as chips. Search/detail shapes
   // (/search/{q}----------.html, /title/{id}.html (verified live),
   // /watch/{id}-{line}-{ep}.html) are MacCMS-standard plus
   // an indexed /watch/ link; device-pending.
@@ -295,10 +301,20 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     hosts: ['gitube.tv'],
     categories: [
       HumanVerificationCategory('全部', 'https://gitube.tv/'),
-      HumanVerificationCategory('電影', 'https://gitube.tv/browse/1.html'),
       HumanVerificationCategory('電視劇', 'https://gitube.tv/browse/2.html'),
-      HumanVerificationCategory('綜藝', 'https://gitube.tv/browse/3.html'),
+      HumanVerificationCategory('短劇', 'https://gitube.tv/browse/34.html'),
+      HumanVerificationCategory('電影', 'https://gitube.tv/browse/1.html'),
       HumanVerificationCategory('動漫', 'https://gitube.tv/browse/4.html'),
+      HumanVerificationCategory('綜藝', 'https://gitube.tv/browse/29.html'),
+      HumanVerificationCategory('陸劇', 'https://gitube.tv/browse/13.html'),
+      HumanVerificationCategory('韓劇', 'https://gitube.tv/browse/20.html'),
+      HumanVerificationCategory('美劇', 'https://gitube.tv/browse/16.html'),
+      HumanVerificationCategory('日劇', 'https://gitube.tv/browse/15.html'),
+      HumanVerificationCategory('台劇', 'https://gitube.tv/browse/14.html'),
+      HumanVerificationCategory('港劇', 'https://gitube.tv/browse/21.html'),
+      HumanVerificationCategory('海外劇', 'https://gitube.tv/browse/31.html'),
+      HumanVerificationCategory('紀錄片', 'https://gitube.tv/browse/22.html'),
+      HumanVerificationCategory('AI短劇', 'https://gitube.tv/browse/38.html'),
     ],
     searchUrlTemplate: 'https://gitube.tv/search/{q}----------.html',
     detailUrlTemplate: 'https://gitube.tv/title/{id}.html',
