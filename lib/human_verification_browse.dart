@@ -5882,7 +5882,6 @@ List<(String, List<HumanVerificationCategory>)> verificationGimyaiFilterGroups(
   ];
 }
 
-
 /// 劇兔 排序與篩選 groups for one chip (Chen 2026-12-30:
 /// subcategories into the panel): site order 類型/地區/年份/
 /// 排序， filter listing /filter/{type}-{area}-{by}------{page}
@@ -12548,9 +12547,30 @@ bool verificationDetailNeedsWebView(String sourceId, Object error) {
 /// already worked this way; Jable keeps the local
 /// detail its verified path is built on.
 bool verificationDetailUsesRealRepository(String sourceId) =>
-    sourceId == 'gimyai' ||
-    sourceId == 'huangguo-video' ||
-    sourceId == 'xykk';
+    sourceId == 'gimyai' || sourceId == 'huangguo-video' || sourceId == 'xykk';
+
+/// 劇兔 detail goes straight to the WebView parse, never the
+/// native core first (Chen 2026-12-30: detail loading slow,
+/// sometimes enters). The bundled preset still fetches the
+/// old /album/{code}.html shape gitube.tv does not serve, so
+/// every native attempt burned its full multi-domain budget
+/// (gitube challenge/404, then the xykk.tv redirect refusal —
+/// up to ~14s) before the WebView fallback even started.
+/// The verified-session /title/ parse is the only working
+/// detail path, so it is also the first one.
+bool verificationDetailSkipsNative(String sourceId) => sourceId == 'xykk';
+
+/// Detail-mode extraction cadence. The shared 2s verify poll
+/// left a rendered detail page waiting up to 2s between
+/// extractions; detail mode polls at catalog speed instead.
+/// The empty-poll bound scales with it so the total shell
+/// wait stays comparable (~60s at 2s, ~31s at 350ms with
+/// onPageFinished also extracting immediately).
+Duration verificationDetailPollInterval({required bool detailMode}) =>
+    detailMode ? const Duration(milliseconds: 350) : const Duration(seconds: 2);
+
+int verificationDetailEmptyPollLimit({required bool detailMode}) =>
+    detailMode ? 90 : 30;
 
 /// Ordered same-episode gimyai play-page lines for automatic
 /// switching (Chen #2993: 詳情不顯示選播放線路，失敗自動切下一
@@ -14976,16 +14996,21 @@ class _HumanVerificationCatalogViewState
         });
       }
     });
-    _verifyPoll = Timer.periodic(const Duration(seconds: 2), (_) {
-      // Play mode too: if the page-finished callback is missed (load
-      // completed before the listener attached, hijack, slow embed),
-      // resolution must still start instead of leaving the site
-      // homepage on screen with no resolve attempt (Chen 2026-12-20
-      // log: preload failed, then no VerifyResolve at all).
-      if (!_verified && !_busy) {
-        unawaited(_maybeEnterCatalog());
-      }
-    });
+    _verifyPoll = Timer.periodic(
+      verificationDetailPollInterval(
+        detailMode: widget.initialDetailDrama != null,
+      ),
+      (_) {
+        // Play mode too: if the page-finished callback is missed (load
+        // completed before the listener attached, hijack, slow embed),
+        // resolution must still start instead of leaving the site
+        // homepage on screen with no resolve attempt (Chen 2026-12-20
+        // log: preload failed, then no VerifyResolve at all).
+        if (!_verified && !_busy) {
+          unawaited(_maybeEnterCatalog());
+        }
+      },
+    );
     if (Platform.isWindows) {
       unawaited(_initWindows());
     } else {
@@ -17592,7 +17617,8 @@ class _HumanVerificationCatalogViewState
       if (parsed == null) {
         // Loaded but no bound episodes yet (shell still
         // rendering): bounded wait, then formal failure.
-        if (++_detailEmptyPolls >= 30) {
+        if (++_detailEmptyPolls >=
+            verificationDetailEmptyPollLimit(detailMode: true)) {
           _catalogEntryFailed = true;
           setState(() {
             _showWebView = false;

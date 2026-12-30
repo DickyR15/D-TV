@@ -137,7 +137,13 @@ class _DetailScreenState extends State<DetailScreen> {
   /// load seasons in the background after the detail is shown;
   /// official season relations （紅果 etc.) stay concurrent.
   bool _seasonsAfterDetail(String source) =>
-      source == 'ppnix' || source == 'gimyai' || source == 'maple';
+      source == 'ppnix' ||
+      source == 'gimyai' ||
+      source == 'maple' ||
+      // 劇兔： seasons classify from the WebView detail's own
+      // rail candidates; a parallel native season search only
+      // competes with the detail load (Chen 2026-12-30).
+      source == 'xykk';
 
   /// Whether a season-lookup failure is worth showing. A movie or
   /// single-episode work without a season marker has no seasons to
@@ -325,6 +331,14 @@ class _DetailScreenState extends State<DetailScreen> {
     try {
       DramaDetail detail;
       try {
+        if (verificationDetailSkipsNative(requestedDrama.source)) {
+          // 劇兔： native detail speaks the old /album/ shape
+          // gitube.tv does not serve; trying it first burned
+          // the multi-domain budget before the WebView parse
+          // started (Chen 2026-12-30: detail slow, sometimes
+          // enters). Go straight to the verified session.
+          throw StateError('劇兔詳情改走瀏覽器驗證載入');
+        }
         detail = await widget.repository.detail(requestedDrama);
       } catch (error) {
         // gimyai #2986: the native detail
@@ -609,11 +623,22 @@ class _DetailScreenState extends State<DetailScreen> {
           // their season lookup off before it answers and the chips
           // never appear. They get a longer background budget; the
           // detail page itself is already shown.
-          final seasons = await widget.repository
-              .seasons(drama)
-              .timeout(
-                Duration(seconds: _seasonsAfterDetail(drama.source) ? 60 : 25),
-              );
+          // 劇兔： the WebView detail already harvested season
+          // candidates from its own rail; the native season
+          // search hits the same Cloudflare wall and only
+          // delays the chips (Chen 2026-12-30).
+          final webFirst = drama.source == 'xykk'
+              ? verificationGimyaiWebSeasons(drama, _webSeasonCandidates)
+              : const <DramaSeason>[];
+          final seasons = webFirst.isNotEmpty
+              ? webFirst
+              : await widget.repository
+                    .seasons(drama)
+                    .timeout(
+                      Duration(
+                        seconds: _seasonsAfterDetail(drama.source) ? 60 : 25,
+                      ),
+                    );
           if (!_seasonLoadCurrent(drama, generation)) return;
           final webSeasons = verificationGimyaiWebSeasons(
             drama,
@@ -777,8 +802,7 @@ class _DetailScreenState extends State<DetailScreen> {
       // 選播放線路，失敗自動切下一線，全部失敗才正式錯誤） — the
       // WebView resolve tries them in order, never a picker.
       var playFallbackUrls = const <String>[];
-      if (detail.drama.source == 'gimyai' ||
-          detail.drama.source == 'xykk') {
+      if (detail.drama.source == 'gimyai' || detail.drama.source == 'xykk') {
         final pageUrl = '${episodes[index].raw['pageUrl'] ?? ''}';
         if (pageUrl.startsWith('https://gimyai.tw/play/') ||
             pageUrl.startsWith('https://gimyai.tw/detail/') ||

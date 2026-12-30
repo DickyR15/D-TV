@@ -20,10 +20,7 @@ void main() {
         isTrue,
       );
       expect(
-        isVerificationCatalogCard(
-          '電視劇',
-          'https://gitube.tv/browse/2.html',
-        ),
+        isVerificationCatalogCard('電視劇', 'https://gitube.tv/browse/2.html'),
         isFalse,
       );
       expect(
@@ -75,10 +72,16 @@ void main() {
         {'name': '電視劇', 'url': 'https://gitube.tv/browse/2.html'},
         {'name': '電影', 'url': 'https://gitube.tv/browse/1.html'},
         {'name': '陸劇', 'url': 'https://gitube.tv/browse/13.html'},
-        {'name': '2026', 'url': 'https://gitube.tv/filter/2-----------2026.html'},
+        {
+          'name': '2026',
+          'url': 'https://gitube.tv/filter/2-----------2026.html',
+        },
         {'name': '排行榜', 'url': 'https://gitube.tv/rank.html'},
       ]);
-      expect(site.map((c) => c.name), containsAll(['全部', '電視劇', '電影', '陸劇', '台劇']));
+      expect(
+        site.map((c) => c.name),
+        containsAll(['全部', '電視劇', '電影', '陸劇', '台劇']),
+      );
       expect(site.map((c) => c.name), isNot(contains('2026')));
     });
 
@@ -102,10 +105,10 @@ void main() {
       expect(groups[0].$2.last.name, '2013');
       expect(groups[1].$2.map((c) => c.name), ['按更新', '按上架', '週人氣', '總人氣']);
       // AI短劇 panel has no 類型 row either.
-      expect(
-        verificationGitubeFilterGroups('AI短劇').map((g) => g.$1),
-        ['年份', '排序'],
-      );
+      expect(verificationGitubeFilterGroups('AI短劇').map((g) => g.$1), [
+        '年份',
+        '排序',
+      ]);
     });
   });
 
@@ -192,6 +195,27 @@ void main() {
         verificationDetailNeedsWebView('xykk', StateError('HTTP 404')),
         isTrue,
       );
+    });
+
+    test('detail skips native, polls fast (Chen 2026-12-30)', () {
+      // Native preset fetches the old /album/ shape gitube
+      // does not serve; trying it first burned the
+      // multi-domain budget before the WebView parse.
+      expect(verificationDetailSkipsNative('xykk'), isTrue);
+      expect(verificationDetailSkipsNative('gimyai'), isFalse);
+      expect(verificationDetailSkipsNative('huangguo-video'), isFalse);
+      expect(
+        verificationDetailPollInterval(detailMode: true),
+        const Duration(milliseconds: 350),
+      );
+      expect(
+        verificationDetailPollInterval(detailMode: false),
+        const Duration(seconds: 2),
+      );
+      // Bound scales with cadence: shell wait stays bounded
+      // but a slow-rendering page is not failed early.
+      expect(verificationDetailEmptyPollLimit(detailMode: true), 90);
+      expect(verificationDetailEmptyPollLimit(detailMode: false), 30);
     });
   });
 
