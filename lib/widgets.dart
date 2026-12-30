@@ -546,7 +546,7 @@ typedef _CoverRequest = ({VoidCallback start, bool priority});
 class CoverRequestScheduler {
   // Match the official app's six-way poster loading so the first visible
   // screen is not unnecessarily serialized on slower Android TV hardware.
-  static const _limit = 6;
+  static const _limit = 12;
   static final Queue<_CoverRequest> _waiting = Queue<_CoverRequest>();
   static var _running = 0;
   static var _backgroundPauseCount = 0;

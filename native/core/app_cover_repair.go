@@ -80,6 +80,12 @@ type nativeCoverRepairVerdict struct {
 	primaryErr  error
 	cover       string
 	placeholder bool
+	// transientPrimary: the poster host reset/timed out/5xx'd.
+	// The poster exists; re-fetching the provider detail page
+	// per card (kkys detail ~8s on the slow domain) only queues
+	// the whole grid behind repair slots while the UI slot is
+	// held. External lookup still runs on the short budget.
+	transientPrimary bool
 }
 
 // nativeCoverPrimaryNoPoster reports primary-poster failures
@@ -680,6 +686,8 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 		cover:      primaryAddress,
 		placeholder: placeholderCoverURL ||
 			strings.Contains(primaryErr.Error(), "佔位圖"),
+		transientPrimary: primaryAddress != "" &&
+			nativeCoverTransientError(primaryErr),
 	}
 
 	// Refresh provider metadata only when no previously validated local poster
@@ -1428,8 +1436,11 @@ func (cache *nativeCoverCache) repairWithVerdict(ctx context.Context, drama nati
 			// placeholder gets the short budget so the card
 			// settles on its title artwork quickly; every
 			// other primary keeps the full chain budget.
-			work, cancel := context.WithTimeout(
-				ctx, nativeCoverRepairBudget(verdict.placeholder))
+			repairBudget := nativeCoverRepairBudget(verdict.placeholder)
+			if verdict.transientPrimary {
+				repairBudget = nativeCoverRepairBudgetPlaceholder
+			}
+			work, cancel := context.WithTimeout(ctx, repairBudget)
 			defer cancel()
 
 			// Resolve external poster metadata while the official provider
@@ -1445,7 +1456,12 @@ func (cache *nativeCoverCache) repairWithVerdict(ctx context.Context, drama nati
 				externalLookup = startNativeCoverExternalPosterLookup(work, cache.downloader, drama)
 			}
 
-			nativeAddresses, doubanID, nativeErr := cache.downloader.nativeCoverRecoveryMetadata(work, &drama)
+			var nativeAddresses []string
+			var doubanID string
+			var nativeErr error
+			if !verdict.transientPrimary {
+				nativeAddresses, doubanID, nativeErr = cache.downloader.nativeCoverRecoveryMetadata(work, &drama)
+			}
 			if !validDoubanSubjectID(drama.DoubanID) && validDoubanSubjectID(doubanID) {
 				drama.DoubanID = doubanID
 			}

@@ -58,7 +58,7 @@ var xykkPresetScript string
 var nunuyyPresetScript string
 
 const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe"
-const kkysPresetSHA256 = "06a80c9c0138ff36b6d0dfe90fc2280efc90e48f2df15c9c45349d5a88e98b72"
+const kkysPresetSHA256 = "d8cef2584911d831b585f27f206133f761f4141b7f522cc958b941ab22090ff2"
 const fourkvmPresetSHA256 = "ff7e3dd08fb298a55d81fd1e2efef196e4e01b12d3b024ff6b3e48b53ba22242"
 const xykkPresetSHA256 = "c847dcf4a51363448d36b48ce9796e50ac73cf0c617fce0389d5a785a4acd245"
 const nunuyyPresetSHA256 = "ddd9d906c949bfac9e55e6db2ab7a4194651584c25da4749338cc0f26c83e12c"
@@ -117,10 +117,10 @@ func pureCorePresets() []pureCorePreset {
 		Kind:     "manifest",
 		Features: []string{"search", "categories"},
 		ApprovedDomains: []string{
-			"kkys20.com", "kkys24.com", "kkys25.com", "kkys26.com",
+			"kkys01.com", "kkys20.com", "kkys24.com", "kkys25.com", "kkys26.com",
 			"jzxjlj.com",
 		},
-		MediaDomains:   []string{"kkys20.com", "jzxjlj.com"},
+		MediaDomains:   []string{"kkys01.com", "kkys20.com", "kkys25.com", "jzxjlj.com"},
 		DefaultEnabled: true,
 		Categories: []nativeCategory{
 			{ID: "1", Name: "電影"}, {ID: "2", Name: "連續劇"},

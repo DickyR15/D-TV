@@ -19,7 +19,7 @@ func TestCoverBusyHostBudgetsAllSources(t *testing.T) {
 		sourceHuangguoAI, sourceHuangguoVideo, sourceYeguo,
 		sourceHuangju, sourceJinguo, sourceHanxiaoquan, sourceIkanBot,
 	} {
-		if got := nativeCoverAttemptTimeout(source, "https://img.example.invalid/a.jpg"); got != 6*time.Second {
+		if got := nativeCoverAttemptTimeout(source, "https://img.example.invalid/a.jpg"); got != 3500*time.Millisecond {
 			t.Fatalf("%s attempt timeout = %v, want 6s", source, got)
 		}
 		if got := nativeCoverFetchTimeout(source); got != 15*time.Second {

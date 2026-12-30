@@ -88,13 +88,16 @@ func nativeCoverAttemptTimeout(source, address string, cacheClass ...string) tim
 		// artwork host should not hold a poster card for the old 12s window.
 		return 4 * time.Second
 	}
-	// All remaining sources: 6s per attempt so a hanging busy host
-	// fails over to the no-Referer/desktop-UA variants (and then to
-	// repair) instead of holding a download slot for 12s.
-	return 6 * time.Second
+	// All remaining sources: 3.5s per attempt so a hanging busy
+	// host fails over to the no-Referer/desktop-UA variants (and
+	// then to repair) instead of holding a scheduler slot through
+	// three serial 6s waits (kkys grid all blank, Chen
+	// 2026-12-30). Posters are small; a host that cannot deliver
+	// one in 3.5s is busy, and the UI auto-retry re-asks.
+	return 3500 * time.Millisecond
 }
 
-const nativeCoverRepairConcurrency = 4
+const nativeCoverRepairConcurrency = 8
 
 type nativeCoverEntry struct {
 	size      int64
@@ -142,7 +145,7 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 		nodeFailures: map[string]time.Time{},
 		nodeStreaks:  map[string]int{},
 		// Match the six-request Flutter scheduler for the first visible grid.
-		slots:        make(chan struct{}, 6),
+		slots:        make(chan struct{}, 12),
 		limit:        nativeCoverCacheBytes,
 		refreshSlots: make(chan struct{}, 2),
 		repairSlots:  make(chan struct{}, nativeCoverRepairConcurrency), repairs: map[string]*nativeCoverRepair{},

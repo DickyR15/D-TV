@@ -200,7 +200,7 @@ func canonicalProviderSource(source string) string {
 		return sourceGuipian
 	case "fourkvm", "4kvm.net", "www.4kvm.net":
 		return sourceFourKVM
-	case "kkys", "kkys20.com", "www.kkys20.com", "kkys24.com", "www.kkys24.com", "kkys25.com", "www.kkys25.com", "kkys26.com", "www.kkys26.com":
+	case "kkys", "kkys01.com", "www.kkys01.com", "kkys20.com", "www.kkys20.com", "kkys24.com", "www.kkys24.com", "kkys25.com", "www.kkys25.com", "kkys26.com", "www.kkys26.com":
 		return sourceKKYS
 	case "jisuzhuiju", "jisuzhuiju.com", "www.jisuzhuiju.com":
 		return sourceJisu

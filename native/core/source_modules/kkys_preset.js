@@ -8,7 +8,7 @@
 // (HTTP 850); kkys20.com serves plain HTML. If a challenge page is ever
 // returned, fetchHtml throws CF_CHALLENGE so the app's browserFetch
 // self-heal can offer in-app verification.
-var SITE = "https://www.kkys20.com";
+var SITE = "https://www.kkys25.com";
 var COVER_HOST = "https://vres.jzxjlj.com";
 var USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 
@@ -57,9 +57,15 @@ function isChallenge(status, body) {
 // challenges, the formal CF_CHALLENGE error still surfaces for
 // in-app human verification. The domain that last answered is
 // remembered for 10 minutes and tried first.
+// Order by measured page latency (2026-12-30: kkys25/kkys01
+// ~1.2s, kkys20 ~8s for the identical catalog page): a slow
+// domain that eventually answers never triggered failover, so
+// starting on the slowest domain made every catalog/detail
+// wait. kkys01 serves byte-identical catalog pages.
 var SITE_DOMAINS = [
-  "https://www.kkys20.com",
   "https://www.kkys25.com",
+  "https://www.kkys01.com",
+  "https://www.kkys20.com",
   "https://www.kkys26.com",
   "https://www.kkys24.com"
 ];
@@ -115,9 +121,14 @@ function fetchHtml(url, referer, timeoutMs) {
     try {
       // Bounded per-domain wait so a busy domain fails over in
       // real time instead of holding the page for 25s.
-      var budget = Math.min(timeoutMs || 25000, i === 0 ? 12000 : 8000);
+      var budget = Math.min(timeoutMs || 25000, i === 0 ? 8000 : 6000);
+      var startedAt = Date.now();
       var body = fetchHtmlOnce(candidate, candidateReferer, budget);
-      try { host.cacheSet("kkys:site-domain", order[i], 10 * 60 * 1000); } catch (ignored) {}
+      // Remember only a domain that answered promptly; a slow
+      // success must not pin the next pages to the slow domain.
+      if (Date.now() - startedAt < 4000) {
+        try { host.cacheSet("kkys:site-domain", order[i], 10 * 60 * 1000); } catch (ignored) {}
+      }
       return body;
     } catch (error) {
       lastError = error;

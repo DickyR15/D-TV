@@ -29,7 +29,7 @@ const (
 	sourceXYKK     = "xykk"
 	sourceNunuyy   = "nunuyy"
 	fourkvmBaseURL = "https://www.4kvm.net"
-	kkysBaseURL    = "https://www.kkys20.com"
+	kkysBaseURL    = "https://www.kkys25.com"
 	xykkBaseURL    = "https://xykk.tv"
 	nunuyyBaseURL  = "https://nnyy.in"
 	// guipian retired 2026-12-17: site serves empty shell pages.
@@ -75,7 +75,7 @@ func manifestSiteHost(source, host string) bool {
 		return host == "4kvm.net" || host == "www.4kvm.net"
 	case sourceKKYS:
 		switch host {
-		case "kkys20.com", "www.kkys20.com", "kkys24.com", "www.kkys24.com",
+		case "kkys01.com", "www.kkys01.com", "kkys20.com", "www.kkys20.com", "kkys24.com", "www.kkys24.com",
 			"kkys25.com", "www.kkys25.com", "kkys26.com", "www.kkys26.com":
 			return true
 		}
@@ -563,7 +563,7 @@ func (d *Downloader) fetchManifestCatalogRaw(ctx context.Context, source string,
 		err     error
 	}
 	results := make([]result, len(preset.Categories))
-	slots := make(chan struct{}, 3)
+	slots := make(chan struct{}, 5)
 	var group sync.WaitGroup
 	for index, entry := range preset.Categories {
 		group.Add(1)
