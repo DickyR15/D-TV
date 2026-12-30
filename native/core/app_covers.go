@@ -41,6 +41,12 @@ func nativeCoverFetchTimeout(source string) time.Duration {
 	if source == sourceDuoduo {
 		return nativeCoverDuoduoFetchBudget
 	}
+	if isManifestPresetSource(source) {
+		// kkys cover CDN (vres.jzxjlj.com) intermittently resets/hangs:
+		// a 25s primary budget held cards blank and delayed the
+		// provider/external repair chain (Chen 2026-12-30).
+		return 15 * time.Second
+	}
 	return 25 * time.Second
 }
 
@@ -55,6 +61,9 @@ func nativeCoverAttemptTimeout(source, address string, cacheClass ...string) tim
 		// Single byteimg CDN with a long tail: fail fast and retry
 		// once immediately instead of holding a blank poster for 12s.
 		return 3 * time.Second
+	}
+	if isManifestPresetSource(source) {
+		return 6 * time.Second
 	}
 	if nativeCoverRetrySource(source) {
 		// The compatibility matrix walks up to ~11 Referer/UA/scheme
@@ -862,6 +871,11 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 		if nativeCoverRetrySource(source) {
 			attempts = nativeCoverAttemptsForDrama(drama.Cover, cache.downloader, drama, referer)
 		}
+		if isManifestPresetSource(source) && referer != "" {
+			attempts = append(attempts,
+				duoduoPosterAttempt{address: drama.Cover, referer: ""},
+				duoduoPosterAttempt{address: drama.Cover, referer: "", userAgent: adultUserAgent})
+		}
 		for _, attempt := range attempts {
 			cache.clearCoverFailure(attempt.address, attempt.referer)
 		}
@@ -963,9 +977,14 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 			if isManifestPresetSource(coverSource) && referer != "" {
 				// kkys/fourkvm cover CDNs may hotlink-reject the site
 				// Referer while serving the same image without one.
-				// Retry once with no Referer, only after a 401/403.
+				// Retry with no Referer (then desktop UA) after ANY failure:
+				// the CDN also answers resets/EOF/hangs, and a node-cooldown
+				// skip of the first attempt must not skip every variant
+				// (kkys title-only posters, Chen 2026-12-30).
 				attempts = append(attempts, duoduoPosterAttempt{
 					address: drama.Cover, referer: "", rootRefererRetry: true,
+				}, duoduoPosterAttempt{
+					address: drama.Cover, referer: "", userAgent: adultUserAgent, rootRefererRetry: true,
 				})
 			}
 			startIndex := 0
@@ -991,7 +1010,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 					}
 					attempt := attempts[index]
 					if attempt.rootRefererRetry && !sawAuthError &&
-						!(nativeCoverRetrySource(coverSource) && sawFailure) {
+						!((nativeCoverRetrySource(coverSource) || isManifestPresetSource(coverSource)) && sawFailure) {
 						continue
 					}
 					// The retry matrix's variants must run even
@@ -1166,7 +1185,7 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 	}
 	request.Header.Set("Sec-Fetch-Mode", "no-cors")
 	request.Header.Set("Sec-Fetch-Dest", "image")
-	if nativeCoverRetrySource(source) {
+	if nativeCoverRetrySource(source) || isManifestPresetSource(source) {
 		// Browser-shaped image request: the catalog itself was
 		// fetched with a desktop Chrome UA + Accept-Language,
 		// while poster downloads went out with neither language
