@@ -468,7 +468,31 @@ func nativeCoverFallbackAttempts(source, address, referer string) []duoduoPoster
 		address: address, referer: "", userAgent: adultUserAgent,
 		rootRefererRetry: true, busyVariant: true,
 	})
+	// MissAV (d.surrit.com) and douban artwork (ikanbot): the host
+	// can answer 200 with a challenge HTML page (invalid image) or
+	// 404/418 on every shard while the poster exists (Chen log
+	// 2026-12-30: 31 MissAV cards, ikanbot douban 404/418). The
+	// wsrv edge fetches from a different network position and
+	// returns a resized JPEG; it is the last variant so a healthy
+	// origin still wins the race.
+	if host := coverAddressHost(address); host == "d.surrit.com" ||
+		strings.HasSuffix(host, ".doubanio.com") {
+		if proxyURL := duoduoPosterProxyURL(address); proxyURL != "" {
+			attempts = append(attempts, duoduoPosterAttempt{
+				address: proxyURL, referer: "https://wsrv.nl/",
+				rootRefererRetry: true, busyVariant: true,
+			})
+		}
+	}
 	return attempts
+}
+
+func coverAddressHost(address string) string {
+	parsed, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || parsed == nil {
+		return ""
+	}
+	return strings.ToLower(parsed.Hostname())
 }
 
 // nativeCoverAttemptsForDrama is the poster attempt list for the

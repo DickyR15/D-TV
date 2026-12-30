@@ -166,3 +166,25 @@ func TestCoverAttemptsRacedHangingPrimary(t *testing.T) {
 		t.Fatalf("raced load took %v, want < 2s (serial walk was 3.5s+)", elapsed)
 	}
 }
+
+// MissAV/douban posters can 200-challenge or 404/418 on every
+// shard while existing; wsrv edge is the last fallback variant.
+func TestCoverProxyFallbackMissAVDouban(t *testing.T) {
+	for _, address := range []string{
+		"https://d.surrit.com/abc/cover-n.jpg",
+		"https://img1.doubanio.com/view/photo/x.jpg",
+	} {
+		attempts := nativeCoverFallbackAttempts(sourceMissAV, address, "https://missav.live/")
+		last := attempts[len(attempts)-1]
+		if !strings.HasPrefix(last.address, "https://wsrv.nl/") {
+			t.Fatalf("%s last attempt = %q, want wsrv proxy", address, last.address)
+		}
+	}
+	attempts := nativeCoverFallbackAttempts(sourceMissAV,
+		"https://img.example.invalid/a.jpg", "https://missav.live/")
+	for _, attempt := range attempts {
+		if strings.HasPrefix(attempt.address, "https://wsrv.nl/") {
+			t.Fatalf("unknown host got proxy variant: %+v", attempts)
+		}
+	}
+}

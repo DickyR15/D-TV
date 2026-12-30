@@ -376,7 +376,7 @@ var nunuyyCountCache sync.Map // sourceID -> nunuyyCountEntry
 
 const (
 	nunuyyCountCacheTTL   = 6 * time.Hour
-	nunuyyEnrichWorkers   = 8
+	nunuyyEnrichWorkers   = 3
 	nunuyyEnrichItemLimit = 12 * time.Second
 )
 
@@ -470,6 +470,16 @@ func (d *Downloader) enrichNunuyyCatalogCounts(ctx context.Context, items []Dram
 				sourceID := items[index].SourceID
 				itemCtx, cancel := context.WithTimeout(workCtx, nunuyyEnrichItemLimit)
 				detail, chapters, err := d.fetchManifestDetail(itemCtx, sourceNunuyy, sourceID)
+				if err != nil && strings.Contains(err.Error(), "HTTP 429") {
+					// Rate-limited detail burst (Chen log
+					// 2026-12-30): one delayed retry instead of
+					// marking the count failed for the page.
+					select {
+					case <-time.After(2 * time.Second):
+					case <-workCtx.Done():
+					}
+					detail, chapters, err = d.fetchManifestDetail(itemCtx, sourceNunuyy, sourceID)
+				}
 				cancel()
 				catalogCountInFlight.Delete(catalogCountKey(sourceNunuyy, sourceID))
 				if err != nil || len(chapters) == 0 {
