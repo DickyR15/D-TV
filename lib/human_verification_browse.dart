@@ -1228,7 +1228,7 @@ bool verificationIsEmbedLine(
   // play-click none x3, lines=0, Chen 2026-12-21 log).
   return verificationIsSourceUrl(config, url) &&
       RegExp(
-        r'/(vod/play/id/\d+|vodplay/\d+|play/\d+-\d+-\d+\.html)',
+        r'/(vod/play/id/\d+|vodplay/\d+|play/\d+-\d+-\d+\.html|watch/\d+-\d+-\d+\.html)',
       ).hasMatch(uri.path.toLowerCase());
 }
 
@@ -2592,6 +2592,16 @@ String verificationCardSourceId(
     // native-catalog records of the same work.
     final work = RegExp(r'^(series|video)/([^/]+)/?$').firstMatch(path);
     if (work != null) return '${work.group(1)}/${work.group(2)}';
+  } else if (config.sourceId == 'xykk') {
+    // 劇兔 works are /title/{numeric id}.html (play pages
+    // /watch/{id}-{sid}-{nid}.html); the bare id is the
+    // identity detailUrl rebuilds from — keeping the whole
+    // title/….html path doubled the template and broke
+    // detail/playback (Chen 2026-12-30).
+    final title = RegExp(r'^title/(\d+)\.html$').firstMatch(path);
+    if (title != null) return title.group(1)!;
+    final watch = RegExp(r'^watch/(\d+)-\d+-\d+\.html$').firstMatch(path);
+    if (watch != null) return watch.group(1)!;
   } else if (config.sourceId == 'gimyai') {
     // Works are /detail/{numeric id}.html and the native
     // provider's identity is that bare id (gimyai:256503), so
@@ -4268,7 +4278,25 @@ List<HumanVerificationCategory> verificationSiteCategories(
           '中文字幕A片': '中文字幕',
           '無碼破解A片': '無碼破解',
         };
-        final aliased = config.sourceId == 'getav'
+        const gitubeAliases = {
+          'AI短剧': 'AI短劇',
+          '短剧': '短劇',
+          '电视剧': '電視劇',
+          '电影': '電影',
+          '动漫': '動漫',
+          '综艺': '綜藝',
+          '陆剧': '陸劇',
+          '韩剧': '韓劇',
+          '美剧': '美劇',
+          '日剧': '日劇',
+          '台剧': '台劇',
+          '港剧': '港劇',
+          '海外剧': '海外劇',
+          '纪录片': '紀錄片',
+        };
+        final aliased = config.sourceId == 'xykk'
+            ? gitubeAliases[compact]
+            : config.sourceId == 'getav'
             ? labelAliases[compact] ?? labelAliases[compact.toLowerCase()]
             : config.sourceId == 'javrate'
             ? javrateAliases[compact] ?? javrateAliases[compact.toLowerCase()]
@@ -5890,35 +5918,11 @@ List<(String, List<HumanVerificationCategory>)> verificationGitubeFilterGroups(
     return 'https://gitube.tv/filter/${fields.join('-')}.html';
   }
 
-  const seriesTypes = [
-    ('13', '陸劇'),
-    ('20', '韓劇'),
-    ('16', '美劇'),
-    ('15', '日劇'),
-    ('14', '台劇'),
-    ('21', '港劇'),
-    ('31', '海外劇'),
-  ];
-  const movieTypes = [
-    ('11', '劇情片'),
-    ('6', '動作片'),
-    ('9', '科幻片'),
-    ('7', '喜劇片'),
-    ('10', '恐怖片'),
-    ('8', '愛情片'),
-    ('12', '戰爭片'),
-    ('24', '動畫電影'),
-  ];
-  // 短劇 panel per Chen screenshot 2026-12-30: 類型 is only
-  // 短劇/AI短劇, no 地區 row, 年份 2027..2013, 排序 starts
-  // at 按更新 (no 全部).
+  // Chen 2026-12-30: no 類型 row at all — the main categories
+  // are the external chips （短劇/AI短劇 included); the panel
+  // only carries 地區/年份/排序. 短劇/AI短劇 also have no 地區
+  // row and 排序 starts at 按更新 (no 全部).
   final isShort = context == '短劇' || context == 'AI短劇';
-  final types = switch (context) {
-    '電影' => movieTypes,
-    '短劇' || 'AI短劇' => const [('34', '短劇'), ('38', 'AI短劇')],
-    '動漫' || '綜藝' || '紀錄片' => const <(String, String)>[],
-    _ => seriesTypes,
-  };
   const areas = [
     '中國大陸',
     '大陸',
@@ -5936,14 +5940,6 @@ List<(String, List<HumanVerificationCategory>)> verificationGitubeFilterGroups(
     '其他',
   ];
   return [
-    (
-      '類型',
-      [
-        HumanVerificationCategory('全部', filter()),
-        for (final (id, name) in types)
-          HumanVerificationCategory(name, filter(type: id)),
-      ],
-    ),
     if (!isShort)
       (
         '地區',
@@ -11882,7 +11878,7 @@ const _extractStreamJs = r"""
     if (u.hostname !== location.hostname &&
         reg(u.hostname) !== reg(location.hostname) &&
         !huaduysMirror) return;
-    if (/\/(vod\/play\/id\/\d+|vodplay\/\d+|play\/\d+-\d+-\d+\.html)/i
+    if (/\/(vod\/play\/id\/\d+|vodplay\/\d+|play\/\d+-\d+-\d+\.html|watch\/\d+-\d+-\d+\.html)/i
         .test(u.pathname) ||
         /[?&]m=vod-play-id-\d+/i.test(u.search)) {
       // huaduys detail pages also carry related/熱門 play anchors
@@ -12512,12 +12508,20 @@ VerificationSearchDecision verificationSearchDecision({
 /// detail shape, so other sources (Jable included) are
 /// untouched.
 bool verificationDetailNeedsWebView(String sourceId, Object error) {
+  // 劇兔 (xykk): the bundled preset still speaks the old
+  // xykk.tv shapes (/album//play/) gitube.tv does not serve,
+  // so any native detail failure falls back to the WebView
+  // detail parse in the verified session (Chen 2026-12-30:
+  // playback could not play normally).
+  if (sourceId == 'xykk') return true;
   if (sourceId != 'gimyai' && sourceId != 'huangguo-video') {
     return false;
   }
   final message = '$error';
   return message.contains('瀏覽器驗證') ||
       message.contains('浏览器验证') ||
+      message.contains('人機驗證') ||
+      message.contains('CF_CHALLENGE') ||
       RegExp(r'HTTP 403\b').hasMatch(message) ||
       message.contains('Just a moment');
 }
@@ -12537,7 +12541,9 @@ bool verificationDetailNeedsWebView(String sourceId, Object error) {
 /// already worked this way; Jable keeps the local
 /// detail its verified path is built on.
 bool verificationDetailUsesRealRepository(String sourceId) =>
-    sourceId == 'gimyai' || sourceId == 'huangguo-video';
+    sourceId == 'gimyai' ||
+    sourceId == 'huangguo-video' ||
+    sourceId == 'xykk';
 
 /// Ordered same-episode gimyai play-page lines for automatic
 /// switching (Chen #2993: 詳情不顯示選播放線路，失敗自動切下一
@@ -12548,7 +12554,9 @@ bool verificationDetailUsesRealRepository(String sourceId) =>
 List<String> verificationGimyaiPlayLineUrls(String primary, Object? variants) {
   bool valid(String url) =>
       url.startsWith('https://gimyai.tw/play/') ||
-      url.startsWith('https://gimyai.tw/detail/');
+      url.startsWith('https://gimyai.tw/detail/') ||
+      url.startsWith('https://gitube.tv/watch/') ||
+      url.startsWith('https://gitube.tv/title/');
   final urls = <String>[];
   void add(String raw) {
     var url = raw.trim();
@@ -12619,7 +12627,7 @@ const verificationGimyaiDetailExtractScript = r"""
     // Template drift: every play anchor of this page as one line;
     // Dart still binds each anchor to this work's numeric id.
     const episodes = [];
-    document.querySelectorAll('a[href*="/play/"]').forEach(a => {
+    document.querySelectorAll('a[href*="/play/"], a[href*="/watch/"]').forEach(a => {
       episodes.push({label: text(a), url: a.href});
     });
     if (episodes.length) lines.push({label: '', episodes: episodes});
@@ -12941,18 +12949,26 @@ VerificationWebDetail? verificationGimyaiWebDetail(
   // Saved records may carry the card path (detail/123.html)
   // instead of the bare numeric id; both bind to the same work.
   final idMatch = RegExp(
-    r'^(?:detail/)?([0-9]{1,12})(?:\.html)?$',
+    r'^(?:detail/|title/)?([0-9]{1,12})(?:\.html)?$',
   ).firstMatch(fallback.sourceId.trim());
   if (idMatch == null) return null;
   final id = idMatch.group(1)!;
   final pageUri = Uri.tryParse('${data['url'] ?? ''}');
+  // gimyai /detail/{id}.html + /play/…; 劇兔 (gitube, same
+  // theme) /title/{id}.html + /watch/… (Chen 2026-12-30).
+  final gitube = fallback.source == 'xykk';
+  bool hostOk(String host) => gitube
+      ? host == 'gitube.tv' || host.endsWith('.gitube.tv')
+      : host == 'gimyai.tw' || host.endsWith('.gimyai.tw');
   if (pageUri == null ||
-      !(pageUri.host == 'gimyai.tw' || pageUri.host.endsWith('.gimyai.tw')) ||
-      pageUri.path != '/detail/$id.html') {
+      !hostOk(pageUri.host) ||
+      pageUri.path != (gitube ? '/title/$id.html' : '/detail/$id.html')) {
     return null;
   }
   final playPattern = RegExp(
-    r'^/play/([0-9]{1,12})-([0-9]{1,3})-([0-9]{1,5})\.html$',
+    gitube
+        ? r'^/watch/([0-9]{1,12})-([0-9]{1,3})-([0-9]{1,5})\.html$'
+        : r'^/play/([0-9]{1,12})-([0-9]{1,3})-([0-9]{1,5})\.html$',
   );
   // sid/nid ride in the play address itself
   // (/play/{id}-{sid}-{nid}.html): sid is the playback line,
@@ -12980,8 +12996,7 @@ VerificationWebDetail? verificationGimyaiWebDetail(
       if (rawEpisode is! Map) continue;
       final url = '${rawEpisode['url'] ?? ''}'.trim();
       final uri = Uri.tryParse(url);
-      if (uri == null ||
-          !(uri.host == 'gimyai.tw' || uri.host.endsWith('.gimyai.tw'))) {
+      if (uri == null || !hostOk(uri.host)) {
         continue;
       }
       final match = playPattern.firstMatch(uri.path);
@@ -13236,11 +13251,13 @@ VerificationWebDetail? verificationGimyaiWebDetail(
     ]);
   }
   if (entries.isEmpty) return null;
-  final pageUrl = 'https://gimyai.tw/detail/$id.html';
+  final pageUrl = gitube
+      ? 'https://gitube.tv/title/$id.html'
+      : 'https://gimyai.tw/detail/$id.html';
   final episodes = <Episode>[
     for (var i = 0; i < entries.length; i++)
       Episode({
-        'id': 'gimyai:$id:${i + 1}',
+        'id': '${fallback.source}:$id:${i + 1}',
         'title': entries[i].label.isEmpty ? '第${i + 1}集' : entries[i].label,
         'currentEpisode': i + 1,
         'pageUrl': entries[i].url,
@@ -13253,7 +13270,7 @@ VerificationWebDetail? verificationGimyaiWebDetail(
   var title = _gimyClean(data['title'])
       .replaceAll(
         RegExp(
-          r'\s*(?:線上看|在线看)?\s*[-|—_]\s*(?:Gimy.*|gimyai.*|劇迷.*)$',
+          r'\s*(?:線上看|在线看)?\s*[-|—_]\s*(?:Gimy.*|gimyai.*|劇迷.*|Gitube.*|劇兔.*|剧兔.*)$',
           caseSensitive: false,
         ),
         '',
@@ -13343,8 +13360,8 @@ VerificationWebDetail? verificationGimyaiWebDetail(
   }
   final description = _gimyClean(data['description']);
   final drama = Drama(
-    id: fallback.id.isNotEmpty ? fallback.id : 'gimyai:$id',
-    source: 'gimyai',
+    id: fallback.id.isNotEmpty ? fallback.id : '${fallback.source}:$id',
+    source: fallback.source,
     sourceId: id,
     title: title,
     description: description.isNotEmpty ? description : fallback.description,
@@ -13362,12 +13379,13 @@ VerificationWebDetail? verificationGimyaiWebDetail(
   );
   final candidates = <Drama>[];
   final seenCards = <String>{};
-  final detailPattern = RegExp(r'^/detail/([0-9]{1,12})\.html$');
+  final detailPattern = RegExp(
+    gitube ? r'^/title/([0-9]{1,12})\.html$' : r'^/detail/([0-9]{1,12})\.html$',
+  );
   for (final rawCard in (data['cards'] as List? ?? const [])) {
     if (rawCard is! Map) continue;
     final uri = Uri.tryParse('${rawCard['url'] ?? ''}'.trim());
-    if (uri == null ||
-        !(uri.host == 'gimyai.tw' || uri.host.endsWith('.gimyai.tw'))) {
+    if (uri == null || !hostOk(uri.host)) {
       continue;
     }
     final match = detailPattern.firstMatch(uri.path);
@@ -13385,8 +13403,8 @@ VerificationWebDetail? verificationGimyaiWebDetail(
     ).firstMatch(remark);
     candidates.add(
       Drama(
-        id: 'gimyai:${match.group(1)}',
-        source: 'gimyai',
+        id: '${fallback.source}:${match.group(1)}',
+        source: fallback.source,
         sourceId: match.group(1)!,
         title: cardTitle,
         cover: cardCovers.isNotEmpty ? cardCovers.first : '',
@@ -17025,6 +17043,13 @@ class _HumanVerificationCatalogViewState
         _xoPanelPick = effective;
       } else {
         _panelPick = effective;
+        // A panel pick naming a main chip （劇兔 短劇/AI短劇 in
+        // the old 類型 row) selects that chip: posters were
+        // AI短劇 while the chip jumped back to 全部
+        // (Chen 2026-12-30).
+        if (_categories.any((c) => c.name == effective.name)) {
+          _selectedCategory = effective.name;
+        }
       }
       unawaited(_navigateAndExtract(effective.url, '篩選：${effective.name}…'));
     } finally {
@@ -17533,7 +17558,7 @@ class _HumanVerificationCatalogViewState
       final rawTitle = '${data['title'] ?? ''}'
           .replaceAll(
             RegExp(
-              r'\s*(?:線上看|在线看)?\s*[-|—_]\s*(?:Gimy.*|gimyai.*|劇迷.*)$',
+              r'\s*(?:線上看|在线看)?\s*[-|—_]\s*(?:Gimy.*|gimyai.*|劇迷.*|Gitube.*|劇兔.*|剧兔.*)$',
               caseSensitive: false,
             ),
             '',

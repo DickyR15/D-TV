@@ -84,13 +84,9 @@ void main() {
 
     test('filter groups carry subcategories', () {
       final groups = verificationGitubeFilterGroups('電視劇');
-      expect(groups.map((g) => g.$1), ['類型', '地區', '年份', '排序']);
-      final types = groups.first.$2;
-      expect(types.map((c) => c.name), containsAll(['陸劇', '韓劇', '港劇']));
-      expect(
-        types.firstWhere((c) => c.name == '陸劇').url,
-        'https://gitube.tv/filter/13-----------.html',
-      );
+      // Chen 2026-12-30: no 類型 row — main categories are
+      // the external chips; panel is 地區/年份/排序 only.
+      expect(groups.map((g) => g.$1), ['地區', '年份', '排序']);
       final sorts = groups.last.$2;
       expect(
         sorts.firstWhere((c) => c.name == '按更新').url,
@@ -100,12 +96,102 @@ void main() {
 
     test('short drama panel matches site screenshot', () {
       final groups = verificationGitubeFilterGroups('短劇');
-      expect(groups.map((g) => g.$1), ['類型', '年份', '排序']);
-      expect(groups[0].$2.map((c) => c.name), ['全部', '短劇', 'AI短劇']);
-      expect(groups[1].$2.first.name, '全部');
-      expect(groups[1].$2[1].name, '2027');
-      expect(groups[1].$2.last.name, '2013');
-      expect(groups[2].$2.map((c) => c.name), ['按更新', '按上架', '週人氣', '總人氣']);
+      expect(groups.map((g) => g.$1), ['年份', '排序']);
+      expect(groups[0].$2.first.name, '全部');
+      expect(groups[0].$2[1].name, '2027');
+      expect(groups[0].$2.last.name, '2013');
+      expect(groups[1].$2.map((c) => c.name), ['按更新', '按上架', '週人氣', '總人氣']);
+      // AI短劇 panel has no 類型 row either.
+      expect(
+        verificationGitubeFilterGroups('AI短劇').map((g) => g.$1),
+        ['年份', '排序'],
+      );
+    });
+  });
+
+  group('gitube detail/playback (Chen 2026-12-30)', () {
+    test('card id is the bare numeric id', () {
+      final config = humanVerificationConfigs['xykk']!;
+      expect(
+        verificationCardSourceId(config, 'https://gitube.tv/title/460076.html'),
+        '460076',
+      );
+      expect(
+        verificationCardSourceId(
+          config,
+          'https://gitube.tv/watch/460076-1-2.html',
+        ),
+        '460076',
+      );
+      expect(config.detailUrl('460076'), 'https://gitube.tv/title/460076.html');
+    });
+
+    test('web detail parses /title/ + /watch/ lines', () {
+      final fallback = Drama(
+        id: 'xykk:460076',
+        source: 'xykk',
+        sourceId: '460076',
+        title: '太玄胎珠傳',
+      );
+      final parsed = verificationGimyaiWebDetail({
+        'url': 'https://gitube.tv/title/460076.html',
+        'title': '太玄胎珠傳線上看 - Gitube 剧兔',
+        'covers': ['https://cdn.example/p.jpg'],
+        'description': 'intro',
+        'meta': [],
+        'genreIds': [],
+        'cards': [],
+        'lines': [
+          {
+            'label': '清晰雲',
+            'episodes': [
+              {
+                'label': '第 1 集',
+                'url': 'https://gitube.tv/watch/460076-1-1.html',
+              },
+              {
+                'label': '第 2 集',
+                'url': 'https://gitube.tv/watch/460076-1-2.html',
+              },
+            ],
+          },
+          {
+            'label': '天堂雲線路',
+            'episodes': [
+              {
+                'label': '第 1 集',
+                'url': 'https://gitube.tv/watch/460076-2-1.html',
+              },
+              {
+                'label': '第 2 集',
+                'url': 'https://gitube.tv/watch/460076-2-2.html',
+              },
+            ],
+          },
+        ],
+      }, fallback);
+      expect(parsed, isNotNull);
+      expect(parsed!.detail.drama.source, 'xykk');
+      expect(parsed.detail.episodes.length, 2);
+      expect(
+        parsed.detail.episodes.first.raw['pageUrl'],
+        'https://gitube.tv/watch/460076-1-1.html',
+      );
+      expect(
+        verificationGimyaiPlayLineUrls(
+          'https://gitube.tv/watch/460076-1-1.html',
+          parsed.detail.episodes.first.raw['playbackVariants'],
+        ),
+        contains('https://gitube.tv/watch/460076-2-1.html'),
+      );
+    });
+
+    test('detail falls back to webview, real repository', () {
+      expect(verificationDetailUsesRealRepository('xykk'), isTrue);
+      expect(
+        verificationDetailNeedsWebView('xykk', StateError('HTTP 404')),
+        isTrue,
+      );
     });
   });
 

@@ -777,10 +777,13 @@ class _DetailScreenState extends State<DetailScreen> {
       // 選播放線路，失敗自動切下一線，全部失敗才正式錯誤） — the
       // WebView resolve tries them in order, never a picker.
       var playFallbackUrls = const <String>[];
-      if (detail.drama.source == 'gimyai') {
+      if (detail.drama.source == 'gimyai' ||
+          detail.drama.source == 'xykk') {
         final pageUrl = '${episodes[index].raw['pageUrl'] ?? ''}';
         if (pageUrl.startsWith('https://gimyai.tw/play/') ||
-            pageUrl.startsWith('https://gimyai.tw/detail/')) {
+            pageUrl.startsWith('https://gimyai.tw/detail/') ||
+            pageUrl.startsWith('https://gitube.tv/watch/') ||
+            pageUrl.startsWith('https://gitube.tv/title/')) {
           detailUrl = pageUrl;
         }
         playFallbackUrls = verificationGimyaiPlayLineUrls(
