@@ -235,6 +235,19 @@ void main() {
       expect((firstRow.decoration as BoxDecoration).border, isNotNull);
       expect(find.textContaining('目前焦點：5lxtv'), findsOneWidget);
 
+      // Arrow up from the first advanced source returns focus to
+      // the general section instead of trapping it (2026-12-29).
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(firstAdvanced.focusNode!.hasPrimaryFocus, isFalse);
+      expect(
+        FocusManager.instance.primaryFocus?.debugLabel,
+        anyOf(
+          startsWith('source-general-'),
+          'source-management-first-general-source',
+        ),
+      );
+
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
     },

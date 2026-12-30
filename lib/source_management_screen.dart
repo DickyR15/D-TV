@@ -503,6 +503,22 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
       return KeyEventResult.ignored;
     }
 
+    // Explicit bridge back to the general section: directional
+    // traversal cannot cross from the advanced sliver to the
+    // (possibly off-screen) general list above it, trapping focus
+    // in the advanced section after unlock (Chen 2026-12-29).
+    if (index == 0 &&
+        key == LogicalKeyboardKey.arrowUp &&
+        (event is KeyDownEvent || event is KeyRepeatEvent)) {
+      final general = _visibleGeneralSources;
+      if (general.isNotEmpty) {
+        final target = _generalSourceFocus(general.last.id);
+        if (target.context != null && target.canRequestFocus) {
+          target.requestFocus();
+          return KeyEventResult.handled;
+        }
+      }
+    }
     if (!_isTvConfirmKey(key)) return KeyEventResult.ignored;
     if (event is KeyDownEvent) {
       if (_busy || _ordering) {
@@ -560,6 +576,20 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
+    }
+    if (key == LogicalKeyboardKey.arrowDown &&
+        (event is KeyDownEvent || event is KeyRepeatEvent) &&
+        index == _visibleGeneralSources.length - 1 &&
+        _unlocked &&
+        widget.store.advancedSourcesUnlocked) {
+      final advanced = _visibleAdvancedSourceIds;
+      if (advanced.isNotEmpty) {
+        final target = _advancedSourceFocus(advanced.first);
+        if (target.context != null && target.canRequestFocus) {
+          target.requestFocus();
+          return KeyEventResult.handled;
+        }
+      }
     }
     if (!_isTvConfirmKey(key)) return KeyEventResult.ignored;
     if (event is KeyDownEvent) {

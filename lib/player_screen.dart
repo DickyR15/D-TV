@@ -83,6 +83,7 @@ class PlayerScreen extends StatefulWidget {
     required this.store,
     this.initialPosition = 0,
     this.preparedPlan,
+    this.preparedPlanFuture,
     this.localOnly = false,
     this.allowOnlineFallback = true,
     this.mediaId,
@@ -107,6 +108,12 @@ class PlayerScreen extends StatefulWidget {
 
   /// A detail-page pre-resolved plan transferred to the playback screen.
   final PlaybackPlan? preparedPlan;
+
+  /// In-flight detail preload join: the player screen opens
+  /// immediately with its loading state and awaits this inside,
+  /// instead of the detail page silently waiting before navigation
+  /// (Chen 2026-12-29: pressing play felt unresponsive).
+  final Future<PlaybackPlan?>? preparedPlanFuture;
   final bool localOnly;
   final bool allowOnlineFallback;
   final String? mediaId;
@@ -1105,14 +1112,32 @@ class _PlayerScreenState extends State<PlayerScreen>
           }
           return;
         }
+        var resolvedPlan = initialPlan;
+        if (resolvedPlan == null && widget.preparedPlanFuture != null) {
+          try {
+            resolvedPlan = await widget.preparedPlanFuture;
+          } catch (_) {
+            resolvedPlan = null;
+          }
+          if (!mounted ||
+              _closed ||
+              _profileEpoch != widget.store.profileEpoch) {
+            if (resolvedPlan != null && resolvedPlan.session.isNotEmpty) {
+              unawaited(
+                _releasePlayback(resolvedPlan.session, 'join_cancelled'),
+              );
+            }
+            return;
+          }
+        }
         DiaryService.add(
           '[PlayStartup] ui_frame_ready media_verified=false platform=${Platform.operatingSystem} '
-          'preparedPlan=${initialPlan != null}',
+          'preparedPlan=${resolvedPlan != null}',
         );
         _play(
           initialIndex,
           position: initialPosition,
-          handoffPlan: initialPlan,
+          handoffPlan: resolvedPlan,
           playWhenReady: widget.initialPlayWhenReady,
           // A clean-player restart is part of automatic recovery; don't flash
           // the control overlay while the replacement stream begins.
