@@ -405,12 +405,13 @@ func nativeCoverShardAddresses(address string) []string {
 	case strings.HasSuffix(host, ".hdslb.com"):
 		shards = []string{"i0.hdslb.com", "i1.hdslb.com", "i2.hdslb.com"}
 	case host == "vres.jzxjlj.com":
-		// kkys covers are relative /vod1/... paths the site itself
-		// serves; the preset absolutizes them onto this single CDN
-		// host, which resets/hangs intermittently while the site
-		// domains answer (Chen 2026-12-30). Same path on the site
-		// domains is the mirror candidate set.
-		shards = []string{"www.kkys01.com", "www.kkys20.com"}
+		// kkys covers are relative /vod1/... paths. The site's own
+		// resourceDomainChecker (verified 2026-12-30) now lists
+		// vres.crw279.com as the resource domain; the old
+		// vres.jzxjlj.com resets every connection and the site
+		// domains answer the same path with 403, so cached old-host
+		// covers heal onto the new host only.
+		shards = []string{"vres.crw279.com"}
 	default:
 		return nil
 	}

@@ -58,9 +58,9 @@ var xykkPresetScript string
 var nunuyyPresetScript string
 
 const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe"
-const kkysPresetSHA256 = "d8cef2584911d831b585f27f206133f761f4141b7f522cc958b941ab22090ff2"
+const kkysPresetSHA256 = "5286d6780267c6ce0c1b0d1d50dff780e69ea97230a40fe7ddc4115ffd91ea0a"
 const fourkvmPresetSHA256 = "a9c1bae21ee5631713ff43e47150a613a78525d38ae78fe5b2481580a61d293e"
-const xykkPresetSHA256 = "1ccb3ad59eb48e3632ccd52e4fc12a14244cef8672351ff97dbb79a55d7e9261"
+const xykkPresetSHA256 = "0c8f45f14d2859070b821bc06ca75f24f34011011b8061fe250c4fdc48d30b9d"
 const nunuyyPresetSHA256 = "215baac22fe969cfde0a5cf526cd23484882e833565ddaa7dd964e7e58edd3d2"
 
 // fourkvmSigningPlaceholder replaces the module's hardcoded site signing
@@ -118,9 +118,9 @@ func pureCorePresets() []pureCorePreset {
 		Features: []string{"search", "categories"},
 		ApprovedDomains: []string{
 			"kkys01.com", "kkys20.com", "kkys24.com", "kkys25.com", "kkys26.com",
-			"jzxjlj.com",
+			"jzxjlj.com", "crw279.com",
 		},
-		MediaDomains:   []string{"kkys01.com", "kkys20.com", "kkys25.com", "jzxjlj.com"},
+		MediaDomains:   []string{"kkys01.com", "kkys20.com", "kkys25.com", "jzxjlj.com", "crw279.com"},
 		DefaultEnabled: true,
 		Categories: []nativeCategory{
 			{ID: "1", Name: "電影"}, {ID: "2", Name: "連續劇"},
@@ -149,7 +149,7 @@ func pureCorePresets() []pureCorePreset {
 		script: fourkvmPresetScript,
 	}, {
 		ID:       sourceXYKK,
-		Name:     "小鴨看看",
+		Name:     "劇兔",
 		Version:  "1.0.557",
 		SHA256:   xykkPresetSHA256,
 		Kind:     "manifest",

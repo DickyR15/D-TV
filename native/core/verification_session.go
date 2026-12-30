@@ -125,6 +125,15 @@ var verificationSites = []verificationSite{
 	// native site entry saveVerificationSession rejected its
 	// session and cover downloads never carried it.
 	{
+		// 劇兔 (Chen 2026-12-30): gitube.tv behind Cloudflare;
+		// catalog/detail/playback run in the WebView, covers
+		// carry the session. Id stays xykk.
+		source:   sourceXYKK,
+		name:     "劇兔",
+		probeURL: xykkBaseURL + "/",
+		domains:  []string{"gitube.tv"},
+	},
+	{
 		source:   sourceHuangguoVideo,
 		name:     "黃果影片",
 		probeURL: huangguoVideoBaseURL + "/videos",

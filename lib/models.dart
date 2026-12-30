@@ -129,13 +129,8 @@ class SourceSite {
   // source switching and ranking filters.
   String get groupId => id;
   String get groupName => name;
-  bool get hasRankings => const {
-    'hongguo',
-    'huangguoai',
-    'huangju',
-    'yeguo',
-    'dsd',
-  }.contains(id);
+  bool get hasRankings =>
+      const {'hongguo', 'huangguoai', 'huangju', 'yeguo', 'dsd'}.contains(id);
   String get entryName => switch (id) {
     'huangguo-video' => '影片',
     'huangguoai' => 'AI',
@@ -168,7 +163,7 @@ class SourceSite {
   static const ikanbot = SourceSite('ikanbot', '愛看機器人', '電影 · 電視劇 · 動漫 · 綜藝');
   static const fourkvm = SourceSite('fourkvm', '4K影視', '電影 · 電視劇 · 動漫');
   static const kkys = SourceSite('kkys', '可可影視', '電影 · 連續劇 · 動漫 · 綜藝 · 短劇');
-  static const xykk = SourceSite('xykk', '小鴨看看', '動漫 · 電影 · 電視劇 · 綜藝 · 短劇');
+  static const xykk = SourceSite('xykk', '劇兔', '動漫 · 電影 · 電視劇 · 綜藝 · 短劇');
   // 2026-12-20 batch (Chen): general sources, default on like the
   // rest of primaryValues. Descriptions mirror each site's main
   // navigation; subcategories live in 排序與篩選.
@@ -1043,9 +1038,18 @@ bool isYearEpisodeBadgeTitle(String title) {
 /// (it is otherwise a disambiguation term).
 const _knownTitleAliases = <String, List<String>>{
   '信號2': [
-    '訊號2', '讯号2', '第二個訊號', '第二个讯号', '第二個信號',
-    '第二个信号', '第二次訊號', '第二次信号', '信號第二季',
-    '訊號第二季', '信号第二季', '讯号第二季',
+    '訊號2',
+    '讯号2',
+    '第二個訊號',
+    '第二个讯号',
+    '第二個信號',
+    '第二个信号',
+    '第二次訊號',
+    '第二次信号',
+    '信號第二季',
+    '訊號第二季',
+    '信号第二季',
+    '讯号第二季',
   ],
 };
 const _knownTvTitleAliases = <String, List<String>>{

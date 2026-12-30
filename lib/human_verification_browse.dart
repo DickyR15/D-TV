@@ -624,6 +624,33 @@ bool isVerificationCatalogCard(
         title.trim().length >= 2 &&
         !junk.contains(title.trim());
   }
+  // 劇兔 works live at /detail/<id>.html (play pages
+  // /watch/<id>-<line>-<ep>.html, indexed 2026-12-30);
+  // /browse/<type>.html and /filter/<type>-… listings and
+  // nav labels are never cards.
+  if (uri.host.toLowerCase().endsWith('gitube.tv')) {
+    const junk = {
+      '劇兔',
+      '剧兔',
+      '首頁',
+      '首页',
+      '全部',
+      '電影',
+      '電視劇',
+      '綜藝',
+      '動漫',
+      '動畫',
+      '立即播放',
+      '查看詳情',
+      '詳情',
+      '播放',
+    };
+    return RegExp(
+          r'^/(detail/\d+|watch/\d+-\d+-\d+)\.html$',
+        ).hasMatch(uri.path) &&
+        title.trim().length >= 2 &&
+        !junk.contains(title.trim());
+  }
   // MacCMS listing shapes are categories/search/filter pages,
   // never works (huaduys subcategories link to
   // /index.php/vod/type/id/<n>.html and became cards, Chen
@@ -2919,6 +2946,31 @@ String verificationNextPageUrl(
         .replace(path: '/${gimyai.group(1)}/${fields.join('-')}.html')
         .toString();
   }
+  // 劇兔 listings: /filter/{type}-{area}-{by}------{page}---{year}.html
+  // (12 dash fields, year last — search-index evidence
+  // 2026-12-30); /browse/{type}.html pages through its
+  // filter address; search pages in its dash fields.
+  if (uri.host.toLowerCase().endsWith('gitube.tv')) {
+    final filter = RegExp(
+      r'^/(filter|search)/([^/]+)\.html$',
+    ).firstMatch(uri.path);
+    if (filter != null) {
+      final fields = filter.group(2)!.split('-');
+      while (fields.length < 12) {
+        fields.add('');
+      }
+      fields[8] = nextPage > 1 ? '$nextPage' : '';
+      return uri
+          .replace(path: '/${filter.group(1)}/${fields.join('-')}.html')
+          .toString();
+    }
+    final browse = RegExp(r'^/browse/(\d+)\.html$').firstMatch(uri.path);
+    if (browse != null) {
+      return uri
+          .replace(path: '/filter/${browse.group(1)}-------$nextPage---.html')
+          .toString();
+    }
+  }
   // MacCMS listings page inside the path (huaduys
   // /index.php/vod/type/id/<id>.html -> …/id/<id>/page/<n>.html;
   // old-style vodtype/<id>.html -> vodtype/<id>-<n>.html). A
@@ -4535,12 +4587,8 @@ class PpnixFilterSelection {
       genre.isEmpty && country.isEmpty && year.isEmpty && sort.isEmpty;
 
   /// Non-default conditions in effect (item 9 marker count).
-  int get activeCount => [
-    genre,
-    country,
-    year,
-    sort,
-  ].where((value) => value.isNotEmpty).length;
+  int get activeCount =>
+      [genre, country, year, sort].where((value) => value.isNotEmpty).length;
 
   PpnixFilterSelection copyWith({
     String? genre,

@@ -104,9 +104,9 @@ class HumanVerificationConfig {
       }
       return searchUrlTemplate.replaceAll('{q}', encoded);
     }
-    return Uri.parse(url)
-        .replace(queryParameters: {'s': query.trim()})
-        .toString();
+    return Uri.parse(
+      url,
+    ).replace(queryParameters: {'s': query.trim()}).toString();
   }
 
   /// Detail page for [id]; an already-absolute address on the source
@@ -273,6 +273,35 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     // series/<code> and video/<code> ids rebuild verbatim
     // through detailUrl's path rule.
     detailUrlTemplate: 'https://huangguo.video/series/{id}',
+  ),
+  // 劇兔 (Chen 2026-12-30: rename 小鴨看看 to 劇兔, catalog
+  // still empty): xykk.tv now 302-redirects to gitube.tv, a
+  // different site （劇兔） behind Cloudflare — not the old
+  // 小鴨看看 MacCMS paths, so the native preset catalog can
+  // never parse it. It joins the WebView path like ppnix:
+  // selecting 劇兔 verifies in place and the catalog
+  // auto-loads; id stays 'xykk' so favorites/order survive.
+  // Category ids from search-index evidence 2026-12-30:
+  // /browse/2.html + /filter/2-… = 電視劇， /filter/4-… =
+  // 動漫； 電影/綜藝 ids 1/3 follow the same MacCMS type
+  // order and stay device-pending. Search/detail shapes
+  // (/search/{q}----------.html, /detail/{id}.html,
+  // /watch/{id}-{line}-{ep}.html) are MacCMS-standard plus
+  // an indexed /watch/ link; device-pending.
+  'xykk': HumanVerificationConfig(
+    sourceId: 'xykk',
+    name: '劇兔',
+    url: 'https://gitube.tv/',
+    hosts: ['gitube.tv'],
+    categories: [
+      HumanVerificationCategory('全部', 'https://gitube.tv/'),
+      HumanVerificationCategory('電影', 'https://gitube.tv/browse/1.html'),
+      HumanVerificationCategory('電視劇', 'https://gitube.tv/browse/2.html'),
+      HumanVerificationCategory('綜藝', 'https://gitube.tv/browse/3.html'),
+      HumanVerificationCategory('動漫', 'https://gitube.tv/browse/4.html'),
+    ],
+    searchUrlTemplate: 'https://gitube.tv/search/{q}----------.html',
+    detailUrlTemplate: 'https://gitube.tv/detail/{id}.html',
   ),
   'jable': HumanVerificationConfig(
     sourceId: 'jable',
@@ -499,9 +528,7 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     // eight groups （衣著…雜項） are text headings on the
     // site, never chips — their 111 subcategories live in
     // 排序與篩選 (seed panel + harvest slugs).
-    categories: [
-      HumanVerificationCategory('最新上傳', 'https://xojav.tv/'),
-    ],
+    categories: [HumanVerificationCategory('最新上傳', 'https://xojav.tv/')],
     searchUrlTemplate: 'https://xojav.tv/search?q={q}',
     detailUrlTemplate: 'https://xojav.tv/video/{id}',
   ),
@@ -529,8 +556,7 @@ Future<bool> humanVerificationPending(String sourceId) async {
   try {
     final verifiedAt = await HumanVerificationStore.readVerifiedAt(sourceId);
     if (verifiedAt != null &&
-        DateTime.now().difference(verifiedAt) <=
-            const Duration(minutes: 30)) {
+        DateTime.now().difference(verifiedAt) <= const Duration(minutes: 30)) {
       return false;
     }
     final session = await HumanVerificationStore.read(sourceId);
@@ -709,10 +735,7 @@ class HumanVerificationStore {
     }
   }
 
-  static Future<void> save(
-    HumanVerificationSession session,
-    String sourceId,
-  ) =>
+  static Future<void> save(HumanVerificationSession session, String sourceId) =>
       _storage.write(key: _key(sourceId), value: jsonEncode(session.toJson()));
 
   static Future<void> clear(String sourceId) =>

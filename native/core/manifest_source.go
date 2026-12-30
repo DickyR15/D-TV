@@ -61,7 +61,7 @@ func manifestSourceName(source string) string {
 	case sourceKKYS:
 		return "可可影視"
 	case sourceXYKK:
-		return "小鴨看看"
+		return "劇兔"
 	case sourceNunuyy:
 		return "努努影院"
 	}

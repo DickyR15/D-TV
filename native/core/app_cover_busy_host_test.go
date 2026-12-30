@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -122,16 +123,18 @@ func TestCoverShardDomainFailover(t *testing.T) {
 	}
 }
 
-// kkys cover CDN mirrors: the same /vod1 path on the site
-// domains (Chen 2026-12-30, vres host busy while site answers).
+// kkys cover host moved (Chen 2026-12-30): the site's own
+// resourceDomainChecker lists vres.crw279.com; the old
+// vres.jzxjlj.com resets every connection and site domains
+// 403 the same path, so old-host covers heal to the new host.
 func TestKKYSCoverMirrorAddresses(t *testing.T) {
 	got := nativeCoverShardAddresses("https://vres.jzxjlj.com/vod1/vod/cover/x.jpg")
-	want := []string{
-		"https://www.kkys01.com/vod1/vod/cover/x.jpg",
-		"https://www.kkys20.com/vod1/vod/cover/x.jpg",
-	}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+	want := []string{"https://vres.crw279.com/vod1/vod/cover/x.jpg"}
+	if len(got) != len(want) || got[0] != want[0] {
 		t.Fatalf("kkys mirrors = %v, want %v", got, want)
+	}
+	if !strings.Contains(kkysPresetScript, "vres.crw279.com") {
+		t.Fatal("kkys preset cover host not updated")
 	}
 }
 

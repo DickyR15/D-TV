@@ -65,7 +65,7 @@
 // in-app human verification, never a bypass.
 const SITE = "https://gitube.tv";
 const SITE_DOMAINS = ["https://gitube.tv", "https://xykk.tv"];
-const channel = "小鴨看看";
+const channel = "劇兔";
 const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 
 // Top-level channels in site order groups, each followed by its

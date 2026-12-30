@@ -105,6 +105,7 @@ const aggregateSearchCachedOnlySources = {
   'ppnix',
   'gimyai',
   'huangguo-video',
+  'xykk',
 };
 
 String categoryName(String name, {String source = ''}) {
@@ -882,10 +883,9 @@ class CatalogBrowser {
     for (final choice in _choices(group)) choice.category,
   ];
 
-  _CatalogChoice? _choice(SourceGroup group, String category) =>
-      _choices(group)
-          .where((choice) => choice.category.id == category)
-          .firstOrNull;
+  _CatalogChoice? _choice(SourceGroup group, String category) => _choices(
+    group,
+  ).where((choice) => choice.category.id == category).firstOrNull;
 
   /// Returns the source's native category ID behind a display-only category
   /// chip ID such as "category:動漫". The upstream ID is required for sorting

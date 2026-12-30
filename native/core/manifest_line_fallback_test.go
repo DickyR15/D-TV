@@ -183,7 +183,7 @@ func TestXYKKPresetRegistration(t *testing.T) {
 	if strings.Join(names, "/") != "動漫/電影/電視劇/綜藝/短劇" {
 		t.Fatalf("xykk categories = %v", names)
 	}
-	if !isManifestPresetSource(sourceXYKK) || manifestSourceName(sourceXYKK) != "小鴨看看" {
+	if !isManifestPresetSource(sourceXYKK) || manifestSourceName(sourceXYKK) != "劇兔" {
 		t.Fatal("xykk manifest identity incomplete")
 	}
 	if canonicalProviderSource("xykk.tv") != sourceXYKK || canonicalProviderSource("gitube.tv") != sourceXYKK {

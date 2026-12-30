@@ -9,7 +9,7 @@
 // returned, fetchHtml throws CF_CHALLENGE so the app's browserFetch
 // self-heal can offer in-app verification.
 var SITE = "https://www.kkys25.com";
-var COVER_HOST = "https://vres.jzxjlj.com";
+var COVER_HOST = "https://vres.crw279.com";
 var USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 
 var CATEGORIES = [
