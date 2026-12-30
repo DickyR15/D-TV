@@ -11149,6 +11149,22 @@ const _extractCardsJs = r"""
                 if (!blob || blob.size < 500 || blob.size > 600000) {
                   throw new Error('size');
                 }
+                // Small JPEG/PNG/WebP: stash raw bytes
+                // directly, skipping decode + canvas
+                // re-encode per card (huaduys 63 posters
+                // queued on that, Chen 2026-12-31).
+                if (blob.size <= 180000 &&
+                    /image\/(jpeg|png|webp)/.test(blobType)) {
+                  const buf = new Uint8Array(
+                    await blob.arrayBuffer());
+                  let bin = '';
+                  for (let i = 0; i < buf.length; i += 32768) {
+                    bin += String.fromCharCode.apply(
+                      null, buf.subarray(i, i + 32768));
+                  }
+                  stash[cover] = {data: btoa(bin), src: address};
+                  return;
+                }
                 stage = 'bitmap';
                 const decoded = await decodePosterBlob(blob);
                 try {
@@ -12650,7 +12666,9 @@ const verificationGimyaiDetailExtractScript = r"""
     });
     if (episodes.length) lines.push({label: label, episodes: episodes});
   });
-  if (!lines.length) {
+  if (!lines.some(l => l.episodes.some(e =>
+      e.url.includes('/watch/') || e.url.includes('/play/')))) {
+    lines.length = 0;
     // Template drift: every play anchor of this page as one line;
     // Dart still binds each anchor to this work's numeric id.
     const episodes = [];
@@ -12987,11 +13005,15 @@ VerificationWebDetail? verificationGimyaiWebDetail(
   bool hostOk(String host) => gitube
       ? host == 'gitube.tv' || host.endsWith('.gitube.tv')
       : host == 'gimyai.tw' || host.endsWith('.gimyai.tw');
-  if (pageUri == null ||
-      !hostOk(pageUri.host) ||
-      pageUri.path != (gitube ? '/title/$id.html' : '/detail/$id.html')) {
-    return null;
-  }
+  if (pageUri == null || !hostOk(pageUri.host)) return null;
+  // gitube may redirect /title/{id}.html to a slug variant;
+  // identity is still bound below by every episode anchor
+  // carrying this work's id, so any /title/ path may parse
+  // (Chen 2026-12-31: some titles never entered detail).
+  final pathOk = gitube
+      ? pageUri.path.startsWith('/title/')
+      : pageUri.path == '/detail/$id.html';
+  if (!pathOk) return null;
   final playPattern = RegExp(
     gitube
         ? r'^/watch/([0-9]{1,12})-([0-9]{1,3})-([0-9]{1,5})\.html$'
@@ -17620,8 +17642,8 @@ class _HumanVerificationCatalogViewState
         // no-episodes after 90 polls). Wake lazy rendering and
         // reload the detail address once midway instead of
         // empty-waiting the whole budget.
-        if (_detailEmptyPolls == 20) unawaited(_scrollCatalogForLazy());
-        if (_detailEmptyPolls == 45 && _detailHijackReloads < 3) {
+        if (_detailEmptyPolls == 6) unawaited(_scrollCatalogForLazy());
+        if (_detailEmptyPolls == 18 && _detailHijackReloads < 3) {
           _detailHijackReloads++;
           await _stopLoading();
           await _loadUrl(_initialLoadUrl);
@@ -22458,12 +22480,15 @@ class _HumanVerificationCatalogViewState
                           ),
                         ),
                       ),
-                    // Detail mode: the site page stays covered
-                    // while parsing; only a real challenge
+                    // Detail/play mode: the site page stays
+                    // covered from the first frame (not only
+                    // after _pageLoaded / _resolving, which let
+                    // the 劇兔 page flash before playback,
+                    // Chen 2026-12-31); only a real challenge
                     // (_showWebView) uncovers it for the user.
-                    if (widget.initialDetailDrama != null &&
-                        !_showWebView &&
-                        _pageLoaded)
+                    if ((widget.initialDetailDrama != null ||
+                            widget.initialPlayUrl != null) &&
+                        !_showWebView)
                       Positioned.fill(
                         child: ColoredBox(
                           color: Theme.of(context).scaffoldBackgroundColor,
@@ -22475,7 +22500,13 @@ class _HumanVerificationCatalogViewState
                                   const CircularProgressIndicator(),
                                   const SizedBox(height: 16),
                                 ],
-                                Text(_catalogEntryFailed ? _status : '正在載入詳情…'),
+                                Text(
+                                  _catalogEntryFailed
+                                      ? _status
+                                      : widget.initialPlayUrl != null
+                                      ? '正在載入播放…'
+                                      : '正在載入詳情…',
+                                ),
                               ],
                             ),
                           ),

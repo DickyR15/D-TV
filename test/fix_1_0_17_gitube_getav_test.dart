@@ -280,4 +280,17 @@ void main() {
       lessThan(1048576),
     );
   });
+
+  test('gitube slug-redirect detail still binds by episode id', () {
+    final fallback = Drama(
+      id: 'xykk:460076', source: 'xykk', sourceId: '460076', title: '太玄胎珠傳');
+    final parsed = verificationGimyaiWebDetail({
+      'url': 'https://gitube.tv/title/taixuan-460076.html',
+      'title': '太玄胎珠傳', 'covers': [], 'meta': [], 'genreIds': [], 'cards': [],
+      'lines': [{'label': '清晰雲', 'episodes': [
+        {'label': '第 1 集', 'url': 'https://gitube.tv/watch/460076-1-1.html'}]}],
+    }, fallback);
+    expect(parsed, isNotNull);
+    expect(parsed!.detail.episodes.length, 1);
+  });
 }
