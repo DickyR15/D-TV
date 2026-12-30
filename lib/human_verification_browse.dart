@@ -14881,7 +14881,7 @@ class _HumanVerificationCatalogViewState
     );
     switch (next.action) {
       case VerificationMirrorAction.reloadSame:
-        setState(() => _status = '已攔截廣告跳轉，正在重新載入驗證頁…');
+        setState(() { _showWebView = false; _status = '正在載入…'; });
         await _stopLoading();
         await _loadUrl(_activeSeedUrl);
       case VerificationMirrorAction.advance:
@@ -17615,8 +17615,17 @@ class _HumanVerificationCatalogViewState
           ? verificationHuangguoWebDetail(data, drama)
           : verificationGimyaiWebDetail(data, drama);
       if (parsed == null) {
-        // Loaded but no bound episodes yet (shell still
-        // rendering): bounded wait, then formal failure.
+        // Some gitube detail shells never render episodes on
+        // first load (Chen 2026-12-31: some titles enter, some
+        // no-episodes after 90 polls). Wake lazy rendering and
+        // reload the detail address once midway instead of
+        // empty-waiting the whole budget.
+        if (_detailEmptyPolls == 20) unawaited(_scrollCatalogForLazy());
+        if (_detailEmptyPolls == 45 && _detailHijackReloads < 3) {
+          _detailHijackReloads++;
+          await _stopLoading();
+          await _loadUrl(_initialLoadUrl);
+        }
         if (++_detailEmptyPolls >=
             verificationDetailEmptyPollLimit(detailMode: true)) {
           _catalogEntryFailed = true;
@@ -17734,7 +17743,7 @@ class _HumanVerificationCatalogViewState
         return;
       }
       await _stopLoading();
-      setState(() => _status = '已攔截廣告跳轉，正在重新載入驗證頁…');
+      setState(() { _showWebView = false; _status = '正在載入…'; });
       await _loadUrl(widget.config.url);
       return;
     }
@@ -17821,9 +17830,13 @@ class _HumanVerificationCatalogViewState
       emptyPolls: _catalogEmptyPolls,
     )) {
       case VerificationCatalogEntry.challenge:
-        setState(
-          () => _status = '站方仍顯示驗證頁：請在下方頁面親自完成 Cloudflare 驗證（勾選框），完成後會自動載入目錄',
-        );
+        // Only a real challenge uncovers the page; a homepage
+        // that merely loaded stays covered until the catalog
+        // grid replaces it (no homepage flash-then-jump).
+        setState(() {
+          _showWebView = true;
+          _status = '站方仍顯示驗證頁：請在下方頁面親自完成 Cloudflare 驗證（勾選框），完成後會自動載入目錄';
+        });
         return;
       case VerificationCatalogEntry.wait:
         setState(() => _status = '驗證頁已載入但讀不到作品，正在等待頁面完成…');
@@ -22408,7 +22421,7 @@ class _HumanVerificationCatalogViewState
                     // WebView stays alive (session/fingerprint) under the
                     // catalog grid; it is the data path, not just verification.
                     Positioned.fill(child: _webview()),
-                    if (!_verified && !_pageLoaded)
+                    if (!_verified && !_showWebView && widget.initialDetailDrama == null && widget.initialPlayUrl == null)
                       Positioned.fill(
                         child: ColoredBox(
                           color: Theme.of(context).scaffoldBackgroundColor,
@@ -22421,7 +22434,9 @@ class _HumanVerificationCatalogViewState
                                 Text(
                                   _loadTimedOut
                                       ? '驗證頁載入逾時，請檢查網路後重試'
-                                      : '正在載入 ${widget.config.name} 驗證頁…',
+                                      : (_status.isNotEmpty
+                                            ? _status
+                                            : '正在載入 ${widget.config.name}…'),
                                 ),
                                 if (_loadTimedOut) ...[
                                   const SizedBox(height: 16),
