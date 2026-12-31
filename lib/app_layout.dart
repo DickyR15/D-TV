@@ -420,6 +420,9 @@ class AppLayout extends InheritedWidget {
       switch (formFactor) {
         FormFactor.television => 176,
         FormFactor.pad => (width * 0.19).clamp(208.0, 264.0).toDouble(),
+        // Windows/macOS share this rail: narrow windows stay compact,
+        // wide windows widen so labels never truncate.
+        FormFactor.window => (width * 0.16).clamp(168.0, 240.0).toDouble(),
         _ => 168,
       };
 
@@ -427,7 +430,7 @@ class AppLayout extends InheritedWidget {
   /// screens use most of the width instead of a phone-width column;
   /// phone/TV keep 720.
   static double contentMaxWidth(double width, FormFactor formFactor) =>
-      formFactor == FormFactor.pad
+      formFactor == FormFactor.pad || formFactor == FormFactor.window
       ? (width * 0.94).clamp(720.0, 1120.0).toDouble()
       : 720;
 

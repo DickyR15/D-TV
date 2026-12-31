@@ -25,7 +25,11 @@ void main() {
     expect(AppLayout.sideNavigationWidth(1000, FormFactor.pad), 208);
     expect(AppLayout.sideNavigationWidth(800, FormFactor.pad), 208);
     expect(AppLayout.sideNavigationWidth(1600, FormFactor.pad), 264);
-    expect(AppLayout.sideNavigationWidth(1280, FormFactor.window), 168);
+    expect(AppLayout.sideNavigationWidth(1280, FormFactor.window), 204.8);
+    expect(AppLayout.sideNavigationWidth(800, FormFactor.window), 168);
+    expect(AppLayout.sideNavigationWidth(1600, FormFactor.window), 240);
+    expect(AppLayout.contentMaxWidth(1280, FormFactor.window), 1120);
+    expect(AppLayout.contentMaxWidth(800, FormFactor.window), 752);
     expect(AppLayout.sideNavigationWidth(1920, FormFactor.television), 176);
     expect(AppLayout.contentMaxWidth(1280, FormFactor.pad), 1120);
     expect(AppLayout.contentMaxWidth(1000, FormFactor.pad), 940);
