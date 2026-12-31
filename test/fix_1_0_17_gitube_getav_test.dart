@@ -333,6 +333,22 @@ void main() {
     expect(parsed!.detail.episodes.length, 1);
   });
 
+  test('gitube card title keeps canonical latter alias (Chen 2026-12-31)', () {
+    // External card name was still the concatenated alias pair;
+    // Chen: keep the latter correct name.
+    expect(
+      verificationAliasCardTitle('哈利·波特與魔法石2026 哈利波特：神祕的魔法石'),
+      '哈利波特：神祕的魔法石',
+    );
+    expect(verificationAliasCardTitle('第二個訊號 信號2'), '信號2');
+    // Ordinary spaced titles keep every segment.
+    expect(verificationAliasCardTitle('哈利波特 神祕的魔法石'), '哈利波特 神祕的魔法石');
+    expect(verificationAliasCardTitle('進擊的巨人 最終季'), '進擊的巨人 最終季');
+    expect(verificationAliasCardTitle('我的英雄學院 劇場版'), '我的英雄學院 劇場版');
+    expect(verificationAliasCardTitle('美順與長生'), '美順與長生');
+    expect(verificationAliasCardTitle('第二個訊號'), '第二個訊號');
+  });
+
   test('gitube slug-redirect detail still binds by episode id', () {
     final fallback = Drama(
       id: 'xykk:460076',

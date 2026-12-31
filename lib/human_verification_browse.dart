@@ -1712,6 +1712,57 @@ String verificationCleanCardTitle(String raw) => raw
     .replaceFirst(RegExp(r'^(19|20)\d{2}\s*\d{1,4}\s*/\s*\d{1,4}\s*(?=\D)'), '')
     .trim();
 
+/// Display title for a card whose site concatenates an alias
+/// ahead of the canonical title (劇兔/gitube, Chen 2026-12-31:
+/// 「哈利·波特與魔法石2026 哈利波特：神祕的魔法石」 and
+/// 「第二個訊號 信號2」 — detail entered, but the card kept the
+/// concatenated name; Chen: keep the latter, correct one).
+/// Conservative shapes only, so an ordinary spaced title keeps
+/// every segment:
+/// - an alias segment ending in a fused year (…魔法石2026)
+///   ahead of a CJK title drops through that segment;
+/// - two CJK segments where the latter is the shorter
+///   canonical name sharing a character with the alias
+///   （第二個訊號 / 信號2) keep the latter — season/episode
+///   markers （第二季/最終季/劇場版…) are title parts, never
+///   a canonical name, and a longer latter segment
+///   （哈利波特 神祕的魔法石） stays whole.
+String verificationAliasCardTitle(String raw) {
+  final title = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+  final segments = title.split(' ');
+  if (segments.length < 2) return title;
+  bool hasCjk(String value) => RegExp(r'[㐀-鿿豈-﫿]').hasMatch(value);
+  for (var i = 0; i < segments.length - 1; i++) {
+    final rest = segments.sublist(i + 1).join(' ');
+    if (RegExp(r'[㐀-鿿豈-﫿](?:19|20)\d{2}$').hasMatch(segments[i]) &&
+        hasCjk(rest) &&
+        rest.runes.length >= 3) {
+      return rest;
+    }
+  }
+  if (segments.length == 2) {
+    final alias = segments[0];
+    final canonical = segments[1];
+    final marker = RegExp(
+      r'^(第.{1,3}[季部集話话回]|最終季|最终季|劇場版|剧场版|電影版|电影版|特別篇|特别篇|外傳|外传|前傳|前传|續集|续集|完結篇|完结篇)$',
+    );
+    if (hasCjk(alias) &&
+        hasCjk(canonical) &&
+        alias.runes.length >= 4 &&
+        canonical.runes.length >= 2 &&
+        canonical.runes.length < alias.runes.length &&
+        !marker.hasMatch(canonical) &&
+        canonical.runes.any(
+          (rune) =>
+              hasCjk(String.fromCharCode(rune)) &&
+              alias.contains(String.fromCharCode(rune)),
+        )) {
+      return canonical;
+    }
+  }
+  return title;
+}
+
 bool _verificationPlaceholderCover(String value, {bool tokenScoped = false}) {
   final lower = value.toLowerCase();
   if (!tokenScoped) {
@@ -2692,19 +2743,28 @@ Drama verificationCardDrama(
             config.sourceId == 'huaduys')
       ? 0
       : 1;
+  // 劇兔 cards concatenate alias + canonical title; display
+  // the canonical latter name (Chen 2026-12-31), keeping the
+  // site's concatenated name as originalTitle. Applied here
+  // so cached cards heal too, not only fresh extractions.
+  final cardTitle = config.sourceId == 'xykk'
+      ? verificationAliasCardTitle(card.title)
+      : card.title;
   // Known alias titles display under the canonical name
   // （訊號2 -> 信號2） with the site name kept for traceability;
   // a tv/ detail path proves the TV category for 訊號 alone.
   final correctedTitle = knownTitleCorrection(
-    card.title,
+    cardTitle,
     category: sourceId.startsWith('tv/') ? '電視劇' : '',
   );
   return Drama(
     id: '${config.sourceId}:$sourceId',
     source: config.sourceId,
     sourceId: sourceId,
-    title: correctedTitle.isNotEmpty ? correctedTitle : card.title,
-    originalTitle: correctedTitle.isNotEmpty ? card.title : '',
+    title: correctedTitle.isNotEmpty ? correctedTitle : cardTitle,
+    originalTitle: cardTitle != card.title || correctedTitle.isNotEmpty
+        ? card.title
+        : '',
     cover: card.cover,
     coverCandidates: card.coverCandidates,
     coverData: card.coverData,
@@ -16404,7 +16464,9 @@ class _HumanVerificationCatalogViewState
         tokenScopedPlaceholder: widget.sourceId == 'getav',
       );
       return VerificationCard(
-        verificationCleanCardTitle(rawTitle),
+        widget.sourceId == 'xykk'
+            ? verificationAliasCardTitle(verificationCleanCardTitle(rawTitle))
+            : verificationCleanCardTitle(rawTitle),
         '${row['url'] ?? ''}',
         covers.isEmpty ? '' : covers.first,
         duration: duration,
