@@ -875,6 +875,12 @@ const verificationCatalogEmptyPollLimit = 60;
 /// for the whole budget.
 const verificationDetailHijackReloadLimit = 5;
 
+/// Polls to ignore a still-hijacked page after a reload: the
+/// reload navigation needs time to land, and counting every
+/// 350ms poll burned the whole budget in ~1s while the error
+/// page was still showing (huaduys log 2026-12-31).
+const verificationDetailHijackGracePolls = 8;
+
 ({bool reload, bool advanceMirror}) verificationDetailHijackReload({
   required int reloadsSoFar,
   required bool hasMirrors,
@@ -11332,7 +11338,7 @@ const _extractCardsJs = r"""
     // search captcha): that widget kept a source waiting over a
     // fully loaded page (Chen 2026-12-21 screenshot).
     challenge: document.title.includes('Just a moment') ||
-      (!!document.querySelector('#challenge-form, .cf-turnstile') &&
+      (!!document.querySelector('#challenge-form') &&
         cardsOut.length === 0),
     url: location.href,
     title: document.title,
@@ -13446,7 +13452,13 @@ VerificationWebDetail? verificationGimyaiWebDetail(
   // 第二個訊號): identity matches against the site's original
   // concatenated name too, and the canonical card title is
   // what displays (Chen 2026-12-31: title fixed, detail broke).
+  final aliasPairMatches =
+      gitube &&
+      verificationAliasCardTitle('$title ${fallback.title}') ==
+          fallback.title &&
+      title != fallback.title;
   if (!verificationGimyaiTitleMatches(fallback.title, title) &&
+      !aliasPairMatches &&
       (fallback.originalTitle.isEmpty ||
           !verificationGimyaiTitleMatches(fallback.originalTitle, title))) {
     return null;
@@ -14405,6 +14417,10 @@ class _JavrateHlsProxy {
   final VerificationJavrateAuthSession? _session;
   HttpServer? _server;
   String _token = '';
+  int _port = 0;
+  bool _closed = false;
+  Timer? _watchdog;
+  int _requests = 0;
 
   /// Fallback jar when no renewal session exists: still
   /// per-host, seeded only for the playlist host — the old
@@ -14412,7 +14428,7 @@ class _JavrateHlsProxy {
   /// upstream host the playlist named.
   final Map<String, String> _cookiesByHost = {};
 
-  String get _base => 'http://127.0.0.1:${_server!.port}/$_token';
+  String get _base => 'http://127.0.0.1:$_port/$_token';
 
   String _proxyUrlFor(String absoluteUrl) =>
       '$_base/p?u=${base64Url.encode(utf8.encode(absoluteUrl))}';
@@ -14429,13 +14445,56 @@ class _JavrateHlsProxy {
         (_) =>
             'abcdefghijklmnopqrstuvwxyz0123456789'[Random.secure().nextInt(36)],
       ).join();
-      _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      _server!.listen(_handle, onError: (_) {});
+      await _bind(0);
+      // mpv played ~1s then could not connect (Chen log
+      // 2026-12-31): the loopback server died mid-playback
+      // with no log line. Watchdog rebinds the same port and
+      // token so mpv's addresses keep working, and every
+      // death/restart is logged.
+      _watchdog = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (_closed || _server != null) return;
+        DiaryService.add(
+          '[VerifyResolve] javrate-chain stage=segment-proxy '
+          'result=restarting requests=$_requests',
+        );
+        unawaited(_bind(_port).catchError((_) {}));
+      });
       return _proxyUrlFor(playlistUrl);
     } catch (_) {
       await close();
       return null;
     }
+  }
+
+  Future<void> _bind(int port) async {
+    final server = await HttpServer.bind(
+      InternetAddress.loopbackIPv4,
+      port,
+      shared: true,
+    );
+    server.idleTimeout = const Duration(minutes: 5);
+    _server = server;
+    _port = server.port;
+    server.listen(
+      _handle,
+      onError: (Object error) {
+        DiaryService.add(
+          '[VerifyResolve] javrate-chain stage=segment-proxy '
+          'result=server-error error=${error.runtimeType} '
+          'requests=$_requests',
+        );
+        if (identical(_server, server)) _server = null;
+      },
+      onDone: () {
+        if (!_closed && identical(_server, server)) {
+          DiaryService.add(
+            '[VerifyResolve] javrate-chain stage=segment-proxy '
+            'result=server-done requests=$_requests',
+          );
+          _server = null;
+        }
+      },
+    );
   }
 
   /// Fetch the proxied playlist once through loopback so a
@@ -14460,6 +14519,9 @@ class _JavrateHlsProxy {
   }
 
   Future<void> close() async {
+    _closed = true;
+    _watchdog?.cancel();
+    _watchdog = null;
     final server = _server;
     _server = null;
     try {
@@ -14498,6 +14560,7 @@ class _JavrateHlsProxy {
   }
 
   Future<void> _handle(dynamic request) async {
+    _requests++;
     try {
       final uri = request.uri as Uri;
       if (!uri.path.startsWith('/$_token/')) {
@@ -14655,10 +14718,13 @@ class _HumanVerificationCatalogViewState
   bool _detailResolved = false;
   int _detailEmptyPolls = 0;
   int _detailHijackReloads = 0;
+  int _detailHijackGracePolls = 0;
   // Bounded catalog-entry wait: consecutive polls where the page
   // loaded without a challenge but yielded no readable works.
   // Reset by a challenge (user still verifying) or by entering.
   int _catalogEmptyPolls = 0;
+  int _catalogChallengeEmptyPolls = 0;
+  int _catalogChallengeReloads = 0;
   bool _catalogEntryBusy = false;
   bool _catalogEntryFailed = false;
   // onCatalogEntered fires at most once per view instance, even
@@ -16520,9 +16586,12 @@ class _HumanVerificationCatalogViewState
         tokenScopedPlaceholder: widget.sourceId == 'getav',
       );
       return VerificationCard(
-        widget.sourceId == 'xykk'
-            ? verificationAliasCardTitle(verificationCleanCardTitle(rawTitle))
-            : verificationCleanCardTitle(rawTitle),
+        // 劇兔: keep the site's concatenated alias name on the
+        // card; verificationCardDrama cleans the display title
+        // and records this raw name as originalTitle for detail
+        // identity. Cleaning here first left originalTitle empty
+        // and detail failed again on +1723 (Chen 2026-12-31).
+        verificationCleanCardTitle(rawTitle),
         '${row['url'] ?? ''}',
         covers.isEmpty ? '' : covers.first,
         duration: duration,
@@ -17733,19 +17802,44 @@ class _HumanVerificationCatalogViewState
       if (pageUrl.isNotEmpty &&
           pageUrl != 'about:blank' &&
           !verificationIsSourceUrl(widget.config, pageUrl)) {
+        if (_detailHijackGracePolls > 0) {
+          _detailHijackGracePolls--;
+          return;
+        }
         // Ad hijack / error page: bounded reload of this work's
-        // detail address, never the catalog seed.
-        if (++_detailHijackReloads > 3) {
+        // detail address, never the catalog seed; past the
+        // first reload advance mirrors like the resolve path.
+        final hijackReload = verificationDetailHijackReload(
+          reloadsSoFar: _detailHijackReloads,
+          hasMirrors: _hasMirrors,
+        );
+        if (!hijackReload.reload) {
           _catalogEntryFailed = true;
           setState(() => _status = '詳情頁載入失敗，請按重試');
           DiaryService.add(
             '[VerifyDetail] source=${widget.sourceId} stage=failed '
-            'class=hijack',
+            'class=hijack reloads=$_detailHijackReloads',
           );
           return;
         }
+        _detailHijackReloads++;
+        _detailHijackGracePolls = verificationDetailHijackGracePolls;
+        if (hijackReload.advanceMirror) {
+          _mirrorIndex = (_mirrorIndex + 1) % widget.config.seedUrls.length;
+        }
+        DiaryService.add(
+          '[VerifyDetail] source=${widget.sourceId} stage=hijack-reload '
+          'reload=$_detailHijackReloads '
+          'host=${Uri.tryParse(_activeSeedUrl)?.host ?? ''}',
+        );
         await _stopLoading();
-        await _loadUrl(_initialLoadUrl);
+        await _loadUrl(
+          verificationMirrorRewriteUrl(
+            widget.config,
+            _activeSeedUrl,
+            _initialLoadUrl,
+          ),
+        );
         return;
       }
       // Definitive identity mismatch (gimyai bound page +
@@ -18019,6 +18113,32 @@ class _HumanVerificationCatalogViewState
         // Only a real challenge uncovers the page; a homepage
         // that merely loaded stays covered until the catalog
         // grid replaces it (no homepage flash-then-jump).
+        // A challenge flag with zero readable works forever
+        // (javrate first entry sat on the site page until Chen
+        // switched source and back) gets bounded reloads of
+        // the seed instead of empty-waiting: the page may be
+        // a rendered catalog whose extraction missed, and a
+        // fresh load re-renders it. Genuine challenge time is
+        // still the user's between reloads.
+        _catalogChallengeEmptyPolls++;
+        if (_catalogChallengeEmptyPolls == 1 ||
+            _catalogChallengeEmptyPolls % 12 == 0) {
+          DiaryService.add(
+            '[VerifyCatalog] source=${widget.sourceId} '
+            'stage=challenge-empty polls=$_catalogChallengeEmptyPolls '
+            'reloads=$_catalogChallengeReloads '
+            'raw=${(data['items'] as List? ?? const []).length} '
+            'items=${items.length}',
+          );
+        }
+        if (_catalogChallengeEmptyPolls >= 60 &&
+            _catalogChallengeReloads < 2) {
+          _catalogChallengeReloads++;
+          _catalogChallengeEmptyPolls = 0;
+          await _stopLoading();
+          await _loadUrl(_activeSeedUrl);
+          return;
+        }
         setState(() {
           _showWebView = true;
           _status = '站方仍顯示驗證頁：請在下方頁面親自完成 Cloudflare 驗證（勾選框），完成後會自動載入目錄';
@@ -18052,6 +18172,8 @@ class _HumanVerificationCatalogViewState
       case VerificationCatalogEntry.enter:
         break;
     }
+    _catalogChallengeEmptyPolls = 0;
+    _catalogChallengeReloads = 0;
     unawaited(HumanVerificationStore.saveVerifiedAt(widget.sourceId));
     unawaited(_harvestVerificationSession());
     // GetAV: landing-page cards are not the selected category
@@ -19757,6 +19879,7 @@ class _HumanVerificationCatalogViewState
       // the click cycle never runs on its working path.
       final frames = <String>[];
       var detailReloads = 0;
+      var detailHijackGracePolls = 0;
       var embedNavReloads = 0;
       var stablePolls = 0;
       var lastFrameCount = 0;
@@ -19942,10 +20065,14 @@ class _HumanVerificationCatalogViewState
               count: false,
             );
           }
+          if (detailHijackGracePolls > 0) {
+            detailHijackGracePolls--;
+            continue;
+          }
           _hijackCount++;
           _logResolve(
             'hijack-detail host=${Uri.tryParse(pageUrl)?.host ?? ''} '
-            'reason=not-allowlisted ${serverDiag()}',
+            'reason=not-allowlisted reload=$detailReloads ${serverDiag()}',
           );
           await _stopLoading();
           final hijackReload = verificationDetailHijackReload(
@@ -19954,6 +20081,7 @@ class _HumanVerificationCatalogViewState
           );
           if (!hijackReload.reload) break;
           detailReloads++;
+          detailHijackGracePolls = verificationDetailHijackGracePolls;
           if (hijackReload.advanceMirror) {
             final seeds = widget.config.seedUrls;
             _mirrorIndex = (_mirrorIndex + 1) % seeds.length;

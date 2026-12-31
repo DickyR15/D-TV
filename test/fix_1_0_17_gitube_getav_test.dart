@@ -468,4 +468,65 @@ void main() {
       isFalse,
     );
   });
+
+  test('gitube raw card chain keeps original alias for detail', () {
+    // +1723 regression: extraction cleaned the card title before
+    // verificationCardDrama, so originalTitle stayed empty and
+    // detail identity failed on device while the hand-built
+    // Drama test passed. Walk the real chain: raw card ->
+    // verificationCardDrama -> detail parse. Cached canonical
+    // cards (originalTitle lost) heal via the alias pair.
+    final config = humanVerificationConfigs['xykk']!;
+    for (final (raw, canonical, detailTitle) in [
+      (
+        '哈利·波特與魔法石2026 哈利波特：神祕的魔法石',
+        '哈利波特：神祕的魔法石',
+        '哈利·波特與魔法石2026',
+      ),
+      ('第二個訊號 信號2', '信號2', '第二個訊號'),
+    ]) {
+      final drama = verificationCardDrama(
+        config,
+        VerificationCard(
+          raw,
+          'https://gitube.tv/title/490355.html',
+          'https://cdn.example/p.jpg',
+        ),
+      );
+      expect(drama.title, canonical, reason: raw);
+      expect(drama.originalTitle, raw, reason: raw);
+      Map<String, dynamic> payload() => {
+        'url': 'https://gitube.tv/title/490355.html',
+        'title': detailTitle,
+        'covers': [],
+        'meta': [],
+        'genreIds': [],
+        'cards': [],
+        'lines': [
+          {
+            'label': '清晰雲',
+            'episodes': [
+              {
+                'label': '第 1 集',
+                'url': 'https://gitube.tv/watch/490355-1-1.html',
+              },
+            ],
+          },
+        ],
+      };
+      expect(verificationGimyaiWebDetail(payload(), drama), isNotNull);
+      final cached = Drama(
+        id: drama.id,
+        source: 'xykk',
+        sourceId: drama.sourceId,
+        title: canonical,
+      );
+      expect(verificationGimyaiWebDetail(payload(), cached), isNotNull);
+    }
+  });
+
+  test('hijack reload grace does not burn budget on landing polls', () {
+    expect(verificationDetailHijackGracePolls, greaterThanOrEqualTo(6));
+    expect(verificationDetailHijackReloadLimit, 5);
+  });
 }

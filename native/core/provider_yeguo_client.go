@@ -517,53 +517,42 @@ func (client *yeguoAPIClient) discoverConfigurationAt(ctx context.Context, site 
 	defer cancelFetches()
 	results := make(chan yeguoScriptResult, len(addresses))
 	{
-		sem := make(chan struct{}, 6)
+		sem := make(chan struct{}, 12)
 		for index, address := range addresses {
 			go func() {
-				sem <- struct{}{}
+				select {
+				case sem <- struct{}{}:
+				case <-fetchCtx.Done():
+					results <- yeguoScriptResult{index: index, err: fetchCtx.Err()}
+					return
+				}
 				defer func() { <-sem }()
 				body, err := d.fetchProviderText(fetchCtx, address, pageURL)
 				results <- yeguoScriptResult{index: index, body: body, err: err}
 			}()
 		}
 	}
-	bodies := make([]string, len(addresses))
-	errs := make([]error, len(addresses))
-	landed := make([]bool, len(addresses))
+	// Parse each script as it lands, not in site order: a slow
+	// script ahead in the list held already-landed configuration
+	// hostage (Chen 2026-12-31: first catalog slow again). Stop
+	// and cancel the rest as soon as the configuration is
+	// complete; errors only decide the outcome when nothing
+	// completed.
 	var lastErr error
 	var access *yeguoAccess
-	next := 0
 	for received := 0; received < len(addresses); received++ {
 		result := <-results
-		bodies[result.index], errs[result.index] = result.body, result.err
-		landed[result.index] = true
-		for next < len(addresses) && landed[next] {
-			body, err := bodies[next], errs[next]
-			next++
-			if err != nil {
-				lastErr = err
-				var backoff *requestBackoff
-				if errors.As(err, &backoff) || ctx.Err() != nil {
-					if access == nil {
-						return nil, err
-					}
-					next = len(addresses)
-					break
-				}
-				continue
-			}
-			if apiBase == "" {
-				apiBase = yeguoScriptAPIBase(body, origin)
-			}
-			if access == nil {
-				access = parseYeguoPublicConfiguration(body)
-			}
-			if access != nil && apiBase != "" {
-				next = len(addresses)
-				break
-			}
+		if result.err != nil {
+			lastErr = result.err
+			continue
 		}
-		if next >= len(addresses) {
+		if apiBase == "" {
+			apiBase = yeguoScriptAPIBase(result.body, origin)
+		}
+		if access == nil {
+			access = parseYeguoPublicConfiguration(result.body)
+		}
+		if access != nil && apiBase != "" {
 			break
 		}
 	}
