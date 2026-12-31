@@ -971,6 +971,12 @@ func TestGimyTitlesMatchIdentity(t *testing.T) {
 		{"東張西望", "東張西望粵語"},
 		{"快樂老家", "快乐老家"},
 		{"原名/譯名", "譯名"},
+		// Canonical card vs site-alias detail page (Chen
+		// 2027-01-01: gimyai 信號2 identity-mismatch).
+		{"信號2", "第二個訊號"},
+		{"信號2", "訊號2"},
+		{"第二個訊號", "第二个信号"},
+		{"飢餓遊戲：黎明收割", "飢餓遊戲收穫日出"},
 		{"", "東張西望"},
 	} {
 		if !gimyTitlesMatch(pair[0], pair[1]) {
@@ -981,6 +987,8 @@ func TestGimyTitlesMatchIdentity(t *testing.T) {
 		{"快樂老家第二季", "東張西望粵語"},
 		{"快樂老家第二季", "快樂老家第一季"},
 		{"快樂老家", "快樂老家第二季"},
+		{"信號2", "東張西望粵語"},
+		{"信號", "訊號"}, // tvOnly alias never proves identity
 	} {
 		if gimyTitlesMatch(pair[0], pair[1]) {
 			t.Fatalf("different works matched: %q vs %q", pair[0], pair[1])

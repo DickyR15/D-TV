@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'horizontal_drag_scroll.dart';
 import 'remote_widgets.dart';
 import 'ui_localization.dart';
 
@@ -102,7 +103,7 @@ const siteAttributionNotice = '演員資料來源：站方。';
 /// name, and character underneath. Items are focusable so a TV remote
 /// can scroll the row; activating one searches the actor across
 /// all sources when [onActorTap] is wired (item 2).
-class TmdbCastRow extends StatelessWidget {
+class TmdbCastRow extends StatefulWidget {
   const TmdbCastRow({
     super.key,
     required this.cast,
@@ -115,7 +116,23 @@ class TmdbCastRow extends StatelessWidget {
   final ValueChanged<String>? onActorTap;
 
   @override
+  State<TmdbCastRow> createState() => _TmdbCastRowState();
+}
+
+class _TmdbCastRowState extends State<TmdbCastRow> {
+  final _controller = ScrollController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final cast = widget.cast;
+    final source = widget.source;
+    final onActorTap = widget.onActorTap;
     if (cast.isEmpty) return const SizedBox.shrink();
     final colors = Theme.of(context).colorScheme;
     return Padding(
@@ -143,12 +160,20 @@ class TmdbCastRow extends StatelessWidget {
           const SizedBox(height: 10),
           SizedBox(
             height: 100,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: cast.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 4),
-              itemBuilder: (context, index) =>
-                  _CastItem(member: cast[index], onActorTap: onActorTap),
+            // Many cast members overflow the row: mouse drag and
+            // wheel scroll it sideways like the episode chips,
+            // touch swipe and TV focus already worked (Chen
+            // 2027-01-01: 主演陣容太多人要可以左右選).
+            child: HorizontalDragScroll(
+              controller: _controller,
+              child: ListView.separated(
+                controller: _controller,
+                scrollDirection: Axis.horizontal,
+                itemCount: cast.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 4),
+                itemBuilder: (context, index) =>
+                    _CastItem(member: cast[index], onActorTap: onActorTap),
+              ),
             ),
           ),
           const SizedBox(height: 2),

@@ -381,7 +381,12 @@ class _DetailScreenState extends State<DetailScreen> {
           !verificationGimyaiTitleMatches(
             requestedDrama.title,
             detail.drama.title,
-          )) {
+          ) &&
+          (requestedDrama.originalTitle.isEmpty ||
+              !verificationGimyaiTitleMatches(
+                requestedDrama.originalTitle,
+                detail.drama.title,
+              ))) {
         throw StateError('作品身分不一致，請重新整理目錄後重試');
       }
       final currentDrama = widget.repository.catalogUpdates.current(

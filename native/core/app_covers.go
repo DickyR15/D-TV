@@ -557,6 +557,20 @@ func nativeCoverAttemptsForDrama(
 		}
 	}
 	add(address, referer, "", "", len(attempts) > 0)
+	// huaduys posters sit on one external image host
+	// (aa.3010.top): every Referer/UA variant races the same
+	// slow host, so 12 cards x 4 variants saturated it and
+	// posters trickled in one by one with deadline-exceeded
+	// failures (Chen log 2027-01-01: 22 cover_failed, host
+	// aa.3010.top; previously normal before the variant race).
+	// The wsrv edge variant rides second in the race head: a
+	// different network position serving a resized JPEG, so a
+	// slow origin no longer gates the whole grid.
+	if source == sourceHuaduys {
+		if proxyURL := duoduoPosterProxyURL(address); proxyURL != "" {
+			add(proxyURL, "https://wsrv.nl/", "", "", true)
+		}
+	}
 	// Most-likely-served first: homepage/no Referer, then the
 	// desktop UA the catalog itself was fetched with, then the
 	// https upgrade of an http address. The fetch budget is

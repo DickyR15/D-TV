@@ -1636,6 +1636,12 @@ func gimyTitlesMatch(cardTitle, detailTitle string) bool {
 	if card == detail {
 		return true
 	}
+	// Known alias table: card shows the canonical name （信號2),
+	// detail page carries a site alias （第二個訊號/訊號2) — one
+	// work (Chen 2027-01-01). Different works still mismatch.
+	if knownTitleSameWork(cardTitle, detailTitle) {
+		return true
+	}
 	for _, segment := range strings.FieldsFunc(cardTitle,
 		func(r rune) bool { return r == '/' || r == '／' }) {
 		if key := gimyTitleIdentityKey(segment); key != "" && key == detail {

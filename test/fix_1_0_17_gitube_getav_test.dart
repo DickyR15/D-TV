@@ -314,6 +314,11 @@ void main() {
     );
     expect(verificationGimyaiTitleMatches('第二個訊號 信號2', '信號2'), isTrue);
     expect(verificationGimyaiTitleMatches('哈利·波特與魔法石2026', '東張西望粵語'), isFalse);
+    // Canonical card vs site-alias detail (Chen 2027-01-01:
+    // gimyai 信號2 identity-mismatch); wrong work still fails.
+    expect(verificationGimyaiTitleMatches('信號2', '第二個訊號'), isTrue);
+    expect(verificationGimyaiTitleMatches('信號2', '訊號2'), isTrue);
+    expect(verificationGimyaiTitleMatches('信號2', '東張西望粵語'), isFalse);
     final fallback = Drama(
       id: 'xykk:490355',
       source: 'xykk',

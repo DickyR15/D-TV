@@ -100,6 +100,35 @@ func knownTitleCorrection(title, category string) string {
 	return ""
 }
 
+// knownTitleSameWork reports whether two titles name the same
+// work through the known alias table (canonical vs site alias,
+// alias vs alias): a 《信號2》 card opening a 《第二個訊號》
+// detail page is one work, and identity checks must not reject
+// it (Chen 2027-01-01: gimyai 信號2 identity-mismatch).
+// tvOnly entries stay out: 訊號 alone is a disambiguation term.
+func knownTitleSameWork(a, b string) bool {
+	left := normalizeBangumiPosterExactTitle(a)
+	right := normalizeBangumiPosterExactTitle(b)
+	if left == "" || right == "" {
+		return false
+	}
+	for _, entry := range knownTitleAliases {
+		if entry.tvOnly {
+			continue
+		}
+		names := map[string]bool{
+			normalizeBangumiPosterExactTitle(entry.canonical): true,
+		}
+		for _, alias := range entry.aliases {
+			names[normalizeBangumiPosterExactTitle(alias)] = true
+		}
+		if names[left] && names[right] {
+			return true
+		}
+	}
+	return false
+}
+
 // titleSearchAliases returns site-side names to retry a search
 // with when the user typed the canonical title but the site
 // lists the work under an alias （搜尋信號2，站方叫訊號2).

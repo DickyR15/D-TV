@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -115,6 +116,37 @@ void main() {
     await tester.pump();
     expect(find.text('主演陣容'), findsNothing);
     expect(find.byType(SizedBox), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('many cast members scroll sideways by mouse drag', (
+    tester,
+  ) async {
+    // Chen 2027-01-01: 主演陣容太多人要可以左右選 — the row
+    // overflowed with no mouse drag/wheel on Windows.
+    await tester.binding.setSurfaceSize(const Size(400, 300));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TmdbCastRow(
+            cast: [
+              for (var i = 0; i < 12; i++)
+                TmdbCastMember(name: '演員$i', character: '角色$i'),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('演員11'), findsNothing);
+    await tester.drag(
+      find.byType(ListView),
+      const Offset(-600, 0),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('演員11'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

@@ -11274,8 +11274,9 @@ const _extractCardsJs = r"""
             // elsewhere) serves bytes with CORS, so the grid
             // lands together instead of trickling (Chen
             // 2026-12-31: huaduys第一次海報一張一張出現).
-            if (/(^|\.)huaduys\.(org|vip|com)$/i
-                .test(location.hostname)) {
+            const huaduysPage = /(^|\.)huaduys\.(org|vip|com)$/i
+              .test(location.hostname);
+            if (huaduysPage) {
               if (externalCovers.length) {
                 chainAdd('https://images.weserv.nl/?url=' +
                   encodeURIComponent(externalCovers[0]
@@ -11283,7 +11284,13 @@ const _extractCardsJs = r"""
                   '&w=440&h=660&fit=inside&output=jpg&q=80');
               }
             }
-            for (const candidate of externalCovers) {
+            // huaduys: weserv only in-page. The originals behind
+            // it are CORS-blocked/slow (aa.3010.top deadline
+            // failures, Chen log 2027-01-01), and walking them
+            // serially at 4s each kept the queue busy after the
+            // grid entered, so posters trickled one by one. The
+            // native path races its own wsrv variant too.
+            for (const candidate of huaduysPage ? [] : externalCovers) {
               if (/\.avif(\?|#|$)/i.test(candidate)) {
                 chainAdd(candidate.replace(/\.avif(?=\?|#|$)/i, '.jpg'));
                 chainAdd(candidate.replace(/\.avif(?=\?|#|$)/i, '.webp'));
@@ -13155,6 +13162,12 @@ bool verificationGimyaiTitleMatches(String cardTitle, String detailTitle) {
   final card = _gimyTitleIdentityKey(cardTitle);
   final detail = _gimyTitleIdentityKey(detailTitle);
   if (card.isEmpty || detail.isEmpty || card == detail) return true;
+  // Known alias table: the card displays the canonical name
+  // （信號2) while the detail page carries a site alias
+  // （第二個訊號/訊號2) — one work, not a spliced card (Chen
+  // 2027-01-01: gimyai 信號2 identity-mismatch). A wholly
+  // different title still mismatches below.
+  if (knownTitleSameWork(cardTitle, detailTitle)) return true;
   // gitube cards concatenate aliases with a space and a year
   // (哈利·波特與魔法石2026 哈利波特：神祕的魔法石 / 第二個訊號
   // 信號2) while the detail page carries one alias only. The
@@ -16715,12 +16728,12 @@ class _HumanVerificationCatalogViewState
       droppedBindingData = drops.droppedData;
       droppedBindingCover = drops.droppedCover;
     }
-    // Poster-harvest discriminator (GetAV): localImg bySlug
+    // Poster-harvest discriminator (GetAV/huaduys): localImg bySlug
     // hits vs cards, and cover drops by identity, separate
     // "RSC shape missed" from "cover filtered" from "cover
     // download rejected" in Chen's log. Counts only; logged
     // once per distinct signature, not per poll.
-    if (widget.sourceId == 'getav') {
+    if (widget.sourceId == 'getav' || widget.sourceId == 'huaduys') {
       final diag = data?['posterDiag'];
       final withCover = cards
           .where((c) => c.cover.isNotEmpty || c.coverData.isNotEmpty)
@@ -16785,7 +16798,7 @@ class _HumanVerificationCatalogViewState
           'error=${diag is Map ? diag['error'] ?? '-' : '-'}';
       if (signature != _lastPosterDiag) {
         _lastPosterDiag = signature;
-        DiaryService.add('[VerifyCatalog] source=getav poster $signature');
+        DiaryService.add('[VerifyCatalog] source=${widget.sourceId} poster $signature');
       }
     }
     return cards;
@@ -17953,7 +17966,12 @@ class _HumanVerificationCatalogViewState
       if (widget.sourceId == 'gimyai' &&
           rawTitle.isNotEmpty &&
           (data['lines'] as List? ?? const []).isNotEmpty &&
-          !verificationGimyaiTitleMatches(drama.title, rawTitle)) {
+          !verificationGimyaiTitleMatches(drama.title, rawTitle) &&
+          (drama.originalTitle.isEmpty ||
+              !verificationGimyaiTitleMatches(
+                drama.originalTitle,
+                rawTitle,
+              ))) {
         _catalogEntryFailed = true;
         setState(() {
           _showWebView = false;

@@ -1062,6 +1062,23 @@ const _knownTvTitleAliases = <String, List<String>>{
   '信號': ['訊號', 'Signal 訊號', 'Signal 讯号'],
 };
 
+/// Whether two titles name the same work through the known
+/// alias table (canonical vs site alias, alias vs alias):
+/// 《信號2》 card vs 《第二個訊號》 detail page is one work,
+/// and identity checks must not reject it (Chen 2027-01-01:
+/// gimyai 信號2 detail identity-mismatch). Exact names only.
+bool knownTitleSameWork(String a, String b) {
+  String norm(String v) => v.trim().replaceAll(RegExp(r'\s+'), ' ');
+  final left = norm(a);
+  final right = norm(b);
+  if (left.isEmpty || right.isEmpty) return false;
+  for (final entry in _knownTitleAliases.entries) {
+    final names = {entry.key, ...entry.value};
+    if (names.contains(left) && names.contains(right)) return true;
+  }
+  return false;
+}
+
 bool _titleCategoryIsTv(String category) => RegExp(
   r'電視劇|电视剧|連續劇|连续剧|影集|劇集|剧集|韓劇|韩剧|日劇|日剧|'
   r'陸劇|陆剧|台劇|台剧|港劇|港剧|美劇|美剧|英劇|英剧|中國劇|中国剧',
