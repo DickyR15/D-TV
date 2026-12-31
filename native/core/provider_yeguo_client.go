@@ -503,43 +503,67 @@ func (client *yeguoAPIClient) discoverConfigurationAt(ctx context.Context, site 
 		seen[address] = true
 		addresses = append(addresses, address)
 	}
-	bodies := make([]string, len(addresses))
-	errs := make([]error, len(addresses))
+	// Parse in site order as results land and stop as soon as
+	// the configuration is complete: waiting for every one of
+	// up to 20 parallel fetches let one slow tail script hold
+	// the first catalog hostage (Chen 2026-12-31: faster one
+	// build, slow again the next). Remaining fetches cancel.
+	type yeguoScriptResult struct {
+		index int
+		body  string
+		err   error
+	}
+	fetchCtx, cancelFetches := context.WithCancel(ctx)
+	defer cancelFetches()
+	results := make(chan yeguoScriptResult, len(addresses))
 	{
 		sem := make(chan struct{}, 6)
-		var group sync.WaitGroup
 		for index, address := range addresses {
-			group.Add(1)
 			go func() {
-				defer group.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				bodies[index], errs[index] = d.fetchProviderText(ctx, address, pageURL)
+				body, err := d.fetchProviderText(fetchCtx, address, pageURL)
+				results <- yeguoScriptResult{index: index, body: body, err: err}
 			}()
 		}
-		group.Wait()
 	}
+	bodies := make([]string, len(addresses))
+	errs := make([]error, len(addresses))
+	landed := make([]bool, len(addresses))
 	var lastErr error
 	var access *yeguoAccess
-	for index, body := range bodies {
-		if errs[index] != nil {
-			lastErr = errs[index]
-			var backoff *requestBackoff
-			if errors.As(errs[index], &backoff) || ctx.Err() != nil {
-				if access == nil {
-					return nil, errs[index]
+	next := 0
+	for received := 0; received < len(addresses); received++ {
+		result := <-results
+		bodies[result.index], errs[result.index] = result.body, result.err
+		landed[result.index] = true
+		for next < len(addresses) && landed[next] {
+			body, err := bodies[next], errs[next]
+			next++
+			if err != nil {
+				lastErr = err
+				var backoff *requestBackoff
+				if errors.As(err, &backoff) || ctx.Err() != nil {
+					if access == nil {
+						return nil, err
+					}
+					next = len(addresses)
+					break
 				}
+				continue
+			}
+			if apiBase == "" {
+				apiBase = yeguoScriptAPIBase(body, origin)
+			}
+			if access == nil {
+				access = parseYeguoPublicConfiguration(body)
+			}
+			if access != nil && apiBase != "" {
+				next = len(addresses)
 				break
 			}
-			continue
 		}
-		if apiBase == "" {
-			apiBase = yeguoScriptAPIBase(body, origin)
-		}
-		if access == nil {
-			access = parseYeguoPublicConfiguration(body)
-		}
-		if access != nil && apiBase != "" {
+		if next >= len(addresses) {
 			break
 		}
 	}

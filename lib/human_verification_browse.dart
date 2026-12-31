@@ -866,11 +866,37 @@ enum VerificationCatalogEntry { challenge, enter, wait, failed }
 
 const verificationCatalogEmptyPollLimit = 60;
 
+/// Bounded detail reloads after an ad/error-page hijack
+/// (huaduys detail landed on chromewebdata three polls in a
+/// row and failed at the old limit of 2, then the same title
+/// played on a later retry — Chen 2026-12-31 log). Reloads
+/// past the first advance to the next mirror seed when the
+/// source has mirrors, so a dead mirror host is not retried
+/// for the whole budget.
+const verificationDetailHijackReloadLimit = 5;
+
+({bool reload, bool advanceMirror}) verificationDetailHijackReload({
+  required int reloadsSoFar,
+  required bool hasMirrors,
+}) {
+  if (reloadsSoFar >= verificationDetailHijackReloadLimit) {
+    return (reload: false, advanceMirror: false);
+  }
+  return (reload: true, advanceMirror: hasMirrors && reloadsSoFar >= 1);
+}
+
 VerificationCatalogEntry verificationCatalogEntryDecision({
   required bool challenge,
   required int itemCount,
   required int emptyPolls,
 }) {
+  // A page that already renders readable works is loaded even
+  // when a hidden Turnstile iframe keeps the challenge flag
+  // set (javrate first entry sat on the site page until Chen
+  // switched source and back, 2026-12-31). Sparse extractions
+  // arrive here as itemCount 0 from the caller, so a genuine
+  // challenge with only junk cards still waits for the user.
+  if (itemCount >= 3) return VerificationCatalogEntry.enter;
   if (challenge) return VerificationCatalogEntry.challenge;
   if (itemCount > 0) return VerificationCatalogEntry.enter;
   if (emptyPolls >= verificationCatalogEmptyPollLimit) {
@@ -13414,9 +13440,18 @@ VerificationWebDetail? verificationGimyaiWebDetail(
   // work's id, Chen 《快樂老家第二季》 -> 《東張西望》粵語)
   // would still display the wrong work. A real title mismatch
   // keeps waiting/fails formally, never shows the other work.
-  if (!verificationGimyaiTitleMatches(fallback.title, title)) {
+  // 劇兔 card display keeps the canonical latter alias while
+  // the detail page may carry only the former alias
+  // （哈利波特：神祕的魔法石 vs 哈利·波特與魔法石2026, 信號2 vs
+  // 第二個訊號): identity matches against the site's original
+  // concatenated name too, and the canonical card title is
+  // what displays (Chen 2026-12-31: title fixed, detail broke).
+  if (!verificationGimyaiTitleMatches(fallback.title, title) &&
+      (fallback.originalTitle.isEmpty ||
+          !verificationGimyaiTitleMatches(fallback.originalTitle, title))) {
     return null;
   }
+  if (gitube && fallback.title.isNotEmpty) title = fallback.title;
   final covers = <String>[
     for (final raw in (data['covers'] as List? ?? const []))
       if (_gimyCoverUsable('${raw ?? ''}'.trim())) '${raw ?? ''}'.trim(),
@@ -14400,6 +14435,27 @@ class _JavrateHlsProxy {
     } catch (_) {
       await close();
       return null;
+    }
+  }
+
+  /// Fetch the proxied playlist once through loopback so a
+  /// proxy mpv cannot connect to is caught here, where the
+  /// direct stream is still an option.
+  Future<bool> verify(String proxyUrl) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+    try {
+      final request = await client
+          .getUrl(Uri.parse(proxyUrl))
+          .timeout(const Duration(seconds: 5));
+      final response = await request.close().timeout(
+        const Duration(seconds: 5),
+      );
+      await response.drain<void>().timeout(const Duration(seconds: 5));
+      return response.statusCode >= 200 && response.statusCode < 300;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
     }
   }
 
@@ -19892,8 +19948,21 @@ class _HumanVerificationCatalogViewState
             'reason=not-allowlisted ${serverDiag()}',
           );
           await _stopLoading();
-          if (detailReloads >= 2) break;
+          final hijackReload = verificationDetailHijackReload(
+            reloadsSoFar: detailReloads,
+            hasMirrors: _hasMirrors,
+          );
+          if (!hijackReload.reload) break;
           detailReloads++;
+          if (hijackReload.advanceMirror) {
+            final seeds = widget.config.seedUrls;
+            _mirrorIndex = (_mirrorIndex + 1) % seeds.length;
+            _logResolve(
+              'hijack-detail-mirror host='
+              '${Uri.tryParse(_activeSeedUrl)?.host ?? ''} '
+              'reload=$detailReloads',
+            );
+          }
           awaitingServer = null;
           budgetResetAttempt = attempt;
           settledPolls = 0;
@@ -20241,7 +20310,7 @@ class _HumanVerificationCatalogViewState
           _capturedStreamAtMs = 0;
           _capturedEmbedLines.clear();
           _detailNavCompletedAtMs = 0;
-          if (detailReloads >= 2) break;
+          if (detailReloads >= verificationDetailHijackReloadLimit) break;
           detailReloads++;
           _logResolve(
             'detail-mismatch host=${Uri.tryParse(pageUrl)?.host ?? ''} '
@@ -22247,15 +22316,30 @@ class _HumanVerificationCatalogViewState
           // refreshing the token in place.
           segmentProxy = _JavrateHlsProxy(headers, session: authSession);
           final proxyUrl = await segmentProxy.start(stream);
+          // Prove the loopback proxy answers before handing it
+          // to mpv (Chen 2026-12-31 log: proxy started, mpv
+          // then could not connect for 5s and failed open).
+          // A dead proxy falls back to the direct stream with
+          // the probed headers instead of guaranteeing failure.
+          final proxyAlive =
+              proxyUrl != null && await segmentProxy.verify(proxyUrl);
           _logResolve(
             'javrate-chain stage=segment-proxy '
-            'result=${proxyUrl == null ? 'failed' : 'started'} '
+            'result=${proxyUrl == null
+                ? 'failed'
+                : proxyAlive
+                ? 'started'
+                : 'dead-fallback-direct'} '
             'elapsedMs=$_resolveElapsedMs '
             'streamHost=${Uri.tryParse(stream)?.host ?? ''}',
           );
-          if (proxyUrl == null) return false;
-          playUrl = proxyUrl;
-          headers = const {};
+          if (proxyAlive) {
+            playUrl = proxyUrl;
+            headers = const {};
+          } else {
+            await segmentProxy.close();
+            segmentProxy = null;
+          }
         }
       }
     }

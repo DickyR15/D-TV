@@ -378,4 +378,94 @@ void main() {
     expect(parsed, isNotNull);
     expect(parsed!.detail.episodes.length, 1);
   });
+
+  test('gitube canonical card title still enters alias detail', () {
+    // +1722 cleaned the card to the canonical latter alias,
+    // but the detail page carries the former alias only:
+    // identity must match via originalTitle (Chen 2026-12-31).
+    for (final (title, original, detailTitle) in [
+      ('哈利波特：神祕的魔法石', '哈利·波特與魔法石2026 哈利波特：神祕的魔法石', '哈利·波特與魔法石2026'),
+      ('信號2', '第二個訊號 信號2', '第二個訊號'),
+    ]) {
+      final fallback = Drama(
+        id: 'xykk:490355',
+        source: 'xykk',
+        sourceId: '490355',
+        title: title,
+        originalTitle: original,
+      );
+      final parsed = verificationGimyaiWebDetail({
+        'url': 'https://gitube.tv/title/490355.html',
+        'title': detailTitle,
+        'covers': [],
+        'meta': [],
+        'genreIds': [],
+        'cards': [],
+        'lines': [
+          {
+            'label': '清晰雲',
+            'episodes': [
+              {
+                'label': '第 1 集',
+                'url': 'https://gitube.tv/watch/490355-1-1.html',
+              },
+            ],
+          },
+        ],
+      }, fallback);
+      expect(parsed, isNotNull, reason: title);
+      expect(parsed!.detail.drama.title, title);
+      expect(parsed.detail.episodes.length, 1);
+    }
+  });
+
+  test('readable works enter despite hidden challenge flag', () {
+    // javrate first entry: works rendered, Turnstile iframe
+    // kept challenge=true and the site page stayed revealed
+    // until switching source and back (Chen 2026-12-31).
+    expect(
+      verificationCatalogEntryDecision(
+        challenge: true,
+        itemCount: 50,
+        emptyPolls: 0,
+      ),
+      VerificationCatalogEntry.enter,
+    );
+    expect(
+      verificationCatalogEntryDecision(
+        challenge: true,
+        itemCount: 0,
+        emptyPolls: 0,
+      ),
+      VerificationCatalogEntry.challenge,
+    );
+  });
+
+  test('huaduys detail hijack reloads bounded with mirror advance', () {
+    expect(
+      verificationDetailHijackReload(reloadsSoFar: 0, hasMirrors: true).reload,
+      isTrue,
+    );
+    expect(
+      verificationDetailHijackReload(
+        reloadsSoFar: 0,
+        hasMirrors: true,
+      ).advanceMirror,
+      isFalse,
+    );
+    expect(
+      verificationDetailHijackReload(
+        reloadsSoFar: 2,
+        hasMirrors: true,
+      ).advanceMirror,
+      isTrue,
+    );
+    expect(
+      verificationDetailHijackReload(
+        reloadsSoFar: verificationDetailHijackReloadLimit,
+        hasMirrors: true,
+      ).reload,
+      isFalse,
+    );
+  });
 }
