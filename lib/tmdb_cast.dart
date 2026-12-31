@@ -142,11 +142,11 @@ class TmdbCastRow extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           SizedBox(
-            height: 118,
+            height: 100,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: cast.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 6),
+              separatorBuilder: (_, _) => const SizedBox(width: 4),
               itemBuilder: (context, index) =>
                   _CastItem(member: cast[index], onActorTap: onActorTap),
             ),
@@ -186,7 +186,7 @@ class _CastItem extends StatelessWidget {
       // Traditional display form.
       onPressed: onActorTap == null ? () {} : () => onActorTap!(member.name),
       child: SizedBox(
-        width: 76,
+        width: 64,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -223,12 +223,12 @@ class _CastAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final initial = CircleAvatar(
-      radius: 28,
+      radius: 22,
       backgroundColor: colors.secondaryContainer,
       child: Text(
         castInitial(uiTraditional(member.name)),
         style: TextStyle(
-          fontSize: 22,
+          fontSize: 18,
           fontWeight: FontWeight.w700,
           color: colors.onSecondaryContainer,
         ),
@@ -238,11 +238,15 @@ class _CastAvatar extends StatelessWidget {
     return ClipOval(
       child: Image.network(
         member.profileUrl,
-        width: 56,
-        height: 56,
-        cacheWidth: 168,
-        cacheHeight: 168,
+        width: 44,
+        height: 44,
+        cacheWidth: 132,
+        cacheHeight: 132,
         fit: BoxFit.cover,
+        // Profile photos are portrait with the face in the upper
+        // third; a centre crop cuts foreheads/chins, so bias the
+        // crop upward to keep the face centred (Chen 2026-12-31).
+        alignment: const Alignment(0, -0.35),
         // A failed avatar download degrades to the initial circle; it
         // must never break the detail page.
         errorBuilder: (_, _, _) => initial,
@@ -257,9 +261,16 @@ class _CastAvatar extends StatelessWidget {
 /// the 主演 tag removed (Chen 2026-12-23 愛看機器人： the
 /// actor list chip repeated the 主演： chip below it).
 /// Cross-source: any non-主演 tag whose separator-split names
-/// mostly overlap the 主演 names is the same list again; the
-/// 主演 tag itself (and the cast row) stays untouched.
-List<String> detailVisibleTags(List<String> tags) {
+/// mostly overlap the 主演 names is the same list again.
+/// When the 主演陣容 row is actually present
+/// ([castRowVisible], Chen 2026-12-31) the 主演 tag itself is
+/// hidden too, since the row already shows the cast; when the
+/// row is absent (still loading, or TMDB/豆瓣/站方 all have no
+/// cast) the tag stays, so the names never vanish entirely.
+List<String> detailVisibleTags(
+  List<String> tags, {
+  bool castRowVisible = false,
+}) {
   bool isCastTag(String tag) {
     final trimmed = tag.trim();
     return trimmed.startsWith('主演') ||
@@ -270,10 +281,16 @@ List<String> detailVisibleTags(List<String> tags) {
   }
 
   final castNames = siteActorsFromTags(tags).map((m) => m.name).toSet();
-  if (castNames.length < 2) return tags;
+  if (castNames.length < 2) {
+    return castRowVisible
+        ? [for (final tag in tags) if (!isCastTag(tag)) tag]
+        : tags;
+  }
   return [
     for (final tag in tags)
-      if (isCastTag(tag) || !_tagDuplicatesCast(tag, castNames)) tag,
+      if ((isCastTag(tag) && !castRowVisible) ||
+          (!isCastTag(tag) && !_tagDuplicatesCast(tag, castNames)))
+        tag,
   ];
 }
 
@@ -347,15 +364,15 @@ class TmdbCastSkeleton extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           SizedBox(
-            height: 118,
+            height: 100,
             child: Row(
               children: [
                 for (var i = 0; i < 5; i++) ...[
                   CircleAvatar(
-                    radius: 30,
+                    radius: 22,
                     backgroundColor: colors.surfaceContainerHighest,
                   ),
-                  const SizedBox(width: 18),
+                  const SizedBox(width: 20),
                 ],
               ],
             ),

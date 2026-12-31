@@ -1643,6 +1643,12 @@ class _DetailScreenState extends State<DetailScreen> {
     const noOnlineWarning = '目前沒有線上播放來源';
     final visibleTags = detailVisibleTags(
       drama.tags.where((tag) => !tag.contains(noOnlineWarning)).toList(),
+      // Film sources only: hide the left 主演 string solely when
+      // the 主演陣容 row is really on screen; while it loads or
+      // when no cast exists anywhere, keep the tag (Chen
+      // 2026-12-31).
+      castRowVisible:
+          tmdbCastEligibleSource(drama.source) && _cast.isNotEmpty,
     );
     final visibleDescription = drama.description
         .split('\n')
