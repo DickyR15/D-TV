@@ -956,9 +956,16 @@ module.exports = {
     // Chapters come from the fullest source (see primarySourceOf);
     // other sources are used by resolveMedia as fallback lines.
     const primary = primarySourceOf(sources);
-    const ordered = primary
+    let ordered = primary
       ? primary.links.slice().sort((a, b) => parseInt(a.nid, 10) - parseInt(b.nid, 10))
       : [];
+    // Version/line entries in one block are one film, not
+    // episodes (same guard as kkys, Chen 2027-01-01).
+    if (ordered.length > 1 && ordered.length <= 6 &&
+        ordered.every((l) => labelEpisodeNumber(l.label) === 0) &&
+        new Set(ordered.map((l) => str(l.label).trim())).size === ordered.length) {
+      ordered = [ordered[0]];
+    }
     const chapters = ordered.map((link) => ({
       id: host.chapterId(code, primary.sid + "-" + link.nid),
       source: host.source,

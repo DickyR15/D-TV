@@ -546,6 +546,23 @@ func hanxiaoquanPickPlaylist(body string) (string, []Chapter, error) {
 	if len(best) == 0 {
 		return "", nil, errors.New("韩小圈暂无可播放分集")
 	}
+	// Version/line entries are one film, not episodes.
+	if len(best) > 1 && len(best) <= 6 {
+		seen := map[string]bool{}
+		fold := true
+		for _, chapter := range best {
+			if !gimyVersionOnlyLabel(chapter.Title) || seen[chapter.Title] {
+				fold = false
+				break
+			}
+			seen[chapter.Title] = true
+		}
+		if fold {
+			best = best[:1]
+			best[0].Title = "正片"
+			best[0].CurrentEpisode = rawEpisode(1)
+		}
+	}
 	// Plain numbered series sort by episode number. When numbers
 	// repeat (variety parts 第1期上/下/加更 share a 期 number), keep
 	// the site order and renumber sequentially so display numbers,
