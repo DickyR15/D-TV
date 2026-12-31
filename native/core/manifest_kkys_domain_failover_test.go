@@ -1,6 +1,7 @@
 package core
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/dop251/goja"
@@ -70,3 +71,53 @@ func TestKKYSDomainFailover(t *testing.T) {
 		t.Fatalf("challenge failover body = %q", body)
 	}
 }
+
+// Detail shape (Chen 2027-01-01): a 200 page without an
+// episode-list on the first domain retries the same numeric id
+// on the next domain; a real detail page with no play lines
+// anywhere reports 尚無播放線路， never 找不到這部影片.
+func TestKKYSDetailShapeFailover(t *testing.T) {
+	vm := goja.New()
+	_, _ = vm.RunString(`
+		var module = { exports: {} };
+		var mode = "shape";
+		var host = {
+			source: "kkys",
+			dramaId: function (sid) { return "kkys:" + sid; },
+			chapterId: function (sid, x) { return "kkys:" + sid + ":" + x; },
+			cacheGet: function () { return null; },
+			cacheSet: function () {},
+			fetch: function (req) {
+				if (mode === "nolines") {
+					return { status: 200, body: "<title>片名</title>" +
+						'<div class="detail-desc">簡介</div>' };
+				}
+				if (req.url.indexOf("kkys25") >= 0) {
+					return { status: 200, body: "<title>片名</title>" +
+						'<div class="detail-desc">簡介</div>' };
+				}
+				return { status: 200, body: "<title>片名-可可</title>" +
+					'<div class="detail-desc">簡介</div>' +
+					'<div class="episode-list">' +
+					'<a href="/play/431957-1-1.html" class="episode-item"><span>正片</span></a>' +
+					"</div>" };
+			}
+		};
+	`)
+	if _, err := vm.RunString(kkysPresetScript); err != nil {
+		t.Fatalf("load kkys preset: %v", err)
+	}
+	value, err := vm.RunString(`detail("431957").chapters.length`)
+	if err != nil {
+		t.Fatalf("detail shape failover: %v", err)
+	}
+	if value.ToInteger() != 1 {
+		t.Fatalf("chapters = %v, want 1 from next domain", value)
+	}
+	_, _ = vm.RunString(`mode = "nolines"`)
+	_, err = vm.RunString(`detail("431957")`)
+	if err == nil || !strings.Contains(err.Error(), "尚無播放線路") {
+		t.Fatalf("no-lines detail error = %v, want 尚無播放線路", err)
+	}
+}
+

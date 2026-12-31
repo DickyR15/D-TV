@@ -530,8 +530,44 @@ function metaField(html, label) {
 }
 
 function detail(sourceId) {
-  var html = fetchHtml(SITE + "/detail/" + sourceId + ".html");
-  if (!html || html.indexOf("episode-list") < 0) {
+  // Detail identity is the numeric sourceId alone; the title
+  // (canonical or site alias) never participates, so a
+  // translation difference cannot make a work "not found"
+  // (Chen 2027-01-01 Cliff Booth). A 200 page without an
+  // episode-list is a shape problem, not proof of absence:
+  // try the other approved domains for the same id first, then
+  // distinguish a real detail page with no play lines yet
+  // from a page that is not this work at all.
+  var html = "";
+  var sawDetailPage = false;
+  var lastError = null;
+  for (var di = 0; di < SITE_DOMAINS.length; di++) {
+    try {
+      var candidate = fetchHtmlOnce(
+        SITE_DOMAINS[di] + "/detail/" + sourceId + ".html",
+        SITE_DOMAINS[di] + "/", di === 0 ? 8000 : 6000);
+    } catch (error) {
+      lastError = error;
+      if (error && error.status >= 400 && error.status < 500) break;
+      continue;
+    }
+    if (candidate.indexOf("episode-list") >= 0) {
+      html = candidate;
+      break;
+    }
+    if (candidate.indexOf("detail-desc") >= 0 ||
+        candidate.indexOf("detail-info-row") >= 0 ||
+        candidate.indexOf("/vod1/") >= 0) {
+      sawDetailPage = true;
+    }
+  }
+  if (!html) {
+    if (sawDetailPage) {
+      throw new Error("可可影視此作品尚無播放線路");
+    }
+    if (lastError && !(lastError.status >= 400 && lastError.status < 500)) {
+      throw lastError;
+    }
     throw new Error("可可影視找不到這部影片");
   }
   var title = extract("<title>([^<]+)</title>", html);

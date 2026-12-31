@@ -801,7 +801,7 @@ class NativeRepository extends AppRepository {
     String source,
     List<String> sourceIds,
   ) async {
-    if (source != 'ppnix' || sourceIds.isEmpty) return const {};
+    if ((source != 'ppnix' && source != 'ikanbot') || sourceIds.isEmpty) return const {};
     try {
       final result = await _call({
         'action': 'catalogEpisodeCounts',

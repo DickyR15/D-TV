@@ -191,6 +191,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// must not open a second dialog.
   bool _verificationPromptOpen = false;
   List<Drama> _items = [];
+  final Set<String> _ikanbotCountRequested = {};
   bool _loading = true;
   bool _loadingMore = false;
   bool _hasMore = true;
@@ -1939,6 +1940,53 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     unawaited(saveUserChange(context, () => widget.store.refreshDrama(drama)));
   }
 
+
+  /// 愛看機器人 cards state no episode count; the native enrich
+  /// is zero-wait so category switches never stall, but proven
+  /// counts previously only healed on a later re-read, leaving
+  /// some posters badgeless on screen (Chen 2027-01-01). After
+  /// the grid paints, prove unknown counts bounded in the
+  /// background and publish each so badges repaint in place.
+  void _scheduleIkanbotEpisodeCounts(List<Drama> items) {
+    final pending = <String, Drama>{};
+    for (final item in items) {
+      if (item.source != 'ikanbot' || item.episodes > 0 ||
+          item.sourceId.isEmpty ||
+          _ikanbotCountRequested.contains(item.sourceId)) {
+        continue;
+      }
+      pending[item.sourceId] = item;
+    }
+    if (pending.isEmpty) return;
+    _ikanbotCountRequested.addAll(pending.keys);
+    unawaited(() async {
+      Map<String, int> counts;
+      try {
+        counts = await widget.repository.catalogEpisodeCounts(
+          'ikanbot',
+          pending.keys.toList(),
+        );
+      } catch (_) {
+        return;
+      }
+      for (final entry in counts.entries) {
+        final item = pending[entry.key];
+        if (item == null || entry.value <= 0) continue;
+        widget.repository.catalogUpdates.publish(
+          Drama(
+            id: item.id,
+            source: item.source,
+            sourceId: item.sourceId,
+            title: item.title,
+            cover: item.cover,
+            episodes: entry.value,
+            badge: '共${entry.value}集',
+          ),
+        );
+      }
+    }());
+  }
+
   Future<void> _load({
     bool more = false,
     bool useCache = false,
@@ -2008,6 +2056,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // A cache-only refresh is advisory. An empty result means "no usable
       // cached snapshot right now", not "the user's catalog is empty".
       if (partial) return; // final round refreshes the library once
+      _scheduleIkanbotEpisodeCounts(result.items);
       if (cacheOnly && result.items.isEmpty) return;
       if (!cached) unawaited(widget.repository.flushCatalogCache());
       unawaited(

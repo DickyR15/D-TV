@@ -676,8 +676,8 @@ func (d *Downloader) ppnixDetailEpisodeCount(ctx context.Context, sourceID strin
 }
 
 // catalogEpisodeCounts proves episode counts for ppnix TV works
-// named by core id (tv/<id>), for the WebView catalog's first
-// paint. Movie ids are proven one work by their category and
+// named by core id (tv/<id>) and 愛看機器人 works (numeric id),
+// after the catalog's first paint. Movie ids are proven one work by their category and
 // are never fetched; invalid ids are skipped, duplicates
 // collapse, and one call covers at most catalogCountMaxPerPage
 // works. The enrich machinery supplies the worker pool, count
@@ -688,20 +688,27 @@ func (d *Downloader) ppnixDetailEpisodeCount(ctx context.Context, sourceID strin
 // fabricated.
 func (d *Downloader) catalogEpisodeCounts(ctx context.Context, source string, ids []string) map[string]int {
 	counts := map[string]int{}
-	if canonicalProviderSource(source) != sourcePPNix {
+	source = canonicalProviderSource(source)
+	if source != sourcePPNix && source != sourceIkanBot {
 		return counts
 	}
 	seen := map[string]bool{}
 	var items []Drama
 	for _, raw := range ids {
 		id := strings.TrimSpace(raw)
-		if seen[id] || !strings.HasPrefix(id, "tv/") ||
-			!validGeneralNewID(sourcePPNix, id) {
+		valid := false
+		if source == sourcePPNix {
+			valid = strings.HasPrefix(id, "tv/") &&
+				validGeneralNewID(sourcePPNix, id)
+		} else {
+			valid = ikanbotNumericID(id)
+		}
+		if seen[id] || !valid {
 			continue
 		}
 		seen[id] = true
 		items = append(items, Drama{
-			Source: sourcePPNix, SourceID: id, CategoryName: "電視劇",
+			Source: source, SourceID: id, CategoryName: "電視劇",
 		})
 		if len(items) >= catalogCountMaxPerPage {
 			break
@@ -711,10 +718,12 @@ func (d *Downloader) catalogEpisodeCounts(ctx context.Context, source string, id
 		return counts
 	}
 	deadline := time.Now().Add(catalogEpisodeCountsWait)
-	enrichCatalogEpisodeCountsBudget(ctx, sourcePPNix, items,
-		func(itemCtx context.Context, sourceID string) (int, error) {
-			return d.ppnixDetailEpisodeCount(itemCtx, sourceID)
-		}, time.Until(deadline))
+	detailCount := d.ppnixDetailEpisodeCount
+	if source == sourceIkanBot {
+		detailCount = d.ikanbotDetailEpisodeCount
+	}
+	enrichCatalogEpisodeCountsBudget(ctx, source, items,
+		detailCount, time.Until(deadline))
 	collect := func() {
 		for _, item := range items {
 			if counts[item.SourceID] > 0 {
@@ -723,7 +732,7 @@ func (d *Downloader) catalogEpisodeCounts(ctx context.Context, source string, id
 			if count := dramaNumericEpisodeCount(item); count > 0 {
 				counts[item.SourceID] = count
 			} else if count := cachedCatalogEpisodeCount(
-				sourcePPNix, item.SourceID); count > 0 {
+				source, item.SourceID); count > 0 {
 				counts[item.SourceID] = count
 			}
 		}
@@ -745,7 +754,7 @@ func (d *Downloader) catalogEpisodeCounts(ctx context.Context, source string, id
 				continue
 			}
 			if _, running := catalogCountInFlight.Load(
-				catalogCountKey(sourcePPNix, item.SourceID)); running {
+				catalogCountKey(source, item.SourceID)); running {
 				waiting = true
 				break
 			}

@@ -72,9 +72,11 @@ var host = {
 	if chapter["title"] != "正片" {
 		t.Fatalf("folded title = %v, want 正片", chapter["title"])
 	}
+	// Chen 2027-01-01: the empty 其他 line is deleted at
+	// detail, not kept as a dead variant.
 	variants, _ := chapter["playbackVariants"].([]any)
-	if len(variants) != 1 || !strings.Contains(variants[0].(string), "/_gp/20308571/other") {
-		t.Fatalf("playbackVariants = %v, want the other slug", chapter["playbackVariants"])
+	if len(variants) != 0 {
+		t.Fatalf("playbackVariants = %v, want empty line deleted", chapter["playbackVariants"])
 	}
 	drama := exported["drama"].(map[string]any)
 	if drama["totalEpisode"] != int64(1) {

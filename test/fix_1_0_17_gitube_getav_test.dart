@@ -605,6 +605,29 @@ void main() {
     expect(finished.displayBadge, '已完結');
   });
 
+  test('AI短劇 selection survives spaced/simplified names', () {
+    final config = humanVerificationConfigs['xykk']!;
+    for (final name in ['AI短劇', 'AI 短劇', 'AI短剧', 'AI 短剧']) {
+      expect(
+        verificationResolveCategory(config.categories, name).name,
+        'AI短劇',
+        reason: name,
+      );
+    }
+  });
+
+  test('extra remark count shapes parse', () {
+    for (final (remark, count) in [
+      ('更新中第12集', 12),
+      ('连载至30集', 30),
+      ('完结24集', 24),
+      ('24集完结', 24),
+      ('第24集完結', 24),
+    ]) {
+      expect(verificationRemarkEpisodeCount(remark), count, reason: remark);
+    }
+  });
+
   test('hijack reload grace does not burn budget on landing polls', () {
     expect(verificationDetailHijackGracePolls, greaterThanOrEqualTo(6));
     expect(verificationDetailHijackReloadLimit, 5);

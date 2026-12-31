@@ -58,10 +58,10 @@ var xykkPresetScript string
 var nunuyyPresetScript string
 
 const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe"
-const kkysPresetSHA256 = "1aeafc61e9264f39764fb55595513ac8d76db00ab164e2c33fd41bfe4a548831"
+const kkysPresetSHA256 = "1897d2f2396bdc774b7521c60dcc544b424b1aee48c8bdb405ebfb04cdae41f6"
 const fourkvmPresetSHA256 = "a9c1bae21ee5631713ff43e47150a613a78525d38ae78fe5b2481580a61d293e"
 const xykkPresetSHA256 = "c7da2a48792cc8dccf836829d90131e596bbc282a83f98ddd3f05e62f18dd277"
-const nunuyyPresetSHA256 = "215baac22fe969cfde0a5cf526cd23484882e833565ddaa7dd964e7e58edd3d2"
+const nunuyyPresetSHA256 = "38be37d32839cd629cc9b87694af13b907f8d9852f1ab66726a6257dbe165404"
 
 // fourkvmSigningPlaceholder replaces the module's hardcoded site signing
 // constant in the bundled copy. The real material is injected by the host

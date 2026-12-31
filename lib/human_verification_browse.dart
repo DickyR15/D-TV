@@ -2724,7 +2724,9 @@ int verificationRemarkEpisodeCount(String remark) {
     RegExp(r'^全\s*0*([0-9]{1,4})$'),
     RegExp(r'([0-9]{1,4})\s*[集期]全'),
     RegExp(r'第\s*([0-9]{1,4})\s*[集期]完結'),
-    RegExp(r'^(?:更新至|更新到)\s*第?\s*([0-9]{1,4})$'),
+    RegExp(r'^(?:更新至|更新到|更新中|连载至|連載至|连载中|連載中)\s*第?\s*([0-9]{1,4})\s*[集話话回期]?$'),
+    RegExp(r'^(?:完结|完結)\s*0*([0-9]{1,4})\s*[集話话回期]$'),
+    RegExp(r'^0*([0-9]{1,4})\s*[集期](?:完结|完結)$'),
     RegExp(r'^([0-9]{1,4})[集期]$'),
   ]) {
     final match = pattern.firstMatch(text);
@@ -6101,11 +6103,13 @@ HumanVerificationCategory verificationResolveCategory(
   String selectedName,
 ) {
   for (final category in categories) {
-    // xo's eight group headings never chip (Chen
-    // 2026-12-23), so a stored group selection falls through
-    // to the latest listing below like any stale heading.
-    if (category.name == selectedName &&
-        !verificationIsNonCategoryLabel(category.name)) {
+    // An exact name in the chip list is a chip, full stop:
+    // AI短劇 is a huaduys subcategory (global non-category
+    // label) but a 劇兔 main chip, and excluding it here made
+    // selecting it resolve to 全部 while its works showed
+    // (Chen 2027-01-01). Stale headings not in the list still
+    // fall through below.
+    if (category.name == selectedName) {
       return category;
     }
   }
@@ -6113,8 +6117,19 @@ HumanVerificationCategory verificationResolveCategory(
   // equivalent (Chen 2026-12-21: 5lxtv 短劇 -> 成人短劇, GetAV
   // 中文字幕 -> 字幕）; exact matches above win first, so a source
   // that really has 中文字幕 keeps it.
-  const renamed = {'短劇': '成人短劇', '中文字幕': '字幕'};
-  final alias = renamed[selectedName];
+  const renamed = {
+    '短劇': '成人短劇',
+    '中文字幕': '字幕',
+    // 劇兔 AI短劇 chip jumped back to 全部 (Chen 2027-01-01):
+    // the stored/displayed name can carry a space (AI 短劇) or
+    // simplified form while the chip identity is AI短劇.
+    'AI短剧': 'AI短劇',
+    'AI 短劇': 'AI短劇',
+    'AI 短剧': 'AI短劇',
+  };
+  final alias =
+      renamed[selectedName] ??
+      renamed[selectedName.replaceAll(RegExp(r'\s+'), '')];
   if (alias != null) {
     for (final category in categories) {
       if (category.name == alias) return category;
@@ -10222,9 +10237,13 @@ const _extractCardsJs = r"""
     if (/(^|\.)gitube\.tv$/i.test(location.hostname)) {
       const boxText = clean(box.textContent);
       const badge = boxText.match(
-        /(?:更新至|更新到)\s*第?\s*0*\d{1,4}(?!\d)\s*(?:集|话|話|期)?|更新\s*第\s*0*\d{1,4}(?!\d)\s*(?:集|话|話|期)|(?:共|全)\s*0*\d{1,4}(?!\d)\s*(?:集|话|話|期)?|\d{1,4}\s*集全/);
+        /(?:更新至|更新到|更新中|连载至|連載至|连载中|連載中)\s*第?\s*0*\d{1,4}(?!\d)\s*(?:集|话|話|期)?|更新\s*第\s*0*\d{1,4}(?!\d)\s*(?:集|话|話|期)|(?:共|全)\s*0*\d{1,4}(?!\d)\s*(?:集|话|話|期)?|\d{1,4}\s*(?:集全|集完结|集完結)|(?:完结|完結)\s*0*\d{1,4}(?!\d)\s*(?:集|话|話|期)|第\s*0*\d{1,4}(?!\d)\s*(?:集|话|話|期)\s*(?:完结|完結)/);
       if (badge) duration = clean(badge[0]);
-      else if (boxText.includes('已完結') || boxText.includes('已完结')) {
+      else if (/\/browse\/1\.html$/.test(location.pathname)) {
+        // 電影 listing: one work by the site's own category.
+        duration = '共1集';
+      } else if (boxText.includes('已完結') || boxText.includes('已完结') ||
+          boxText.includes('完结') || boxText.includes('完結')) {
         duration = '已完結';
       }
     }
@@ -17078,6 +17097,28 @@ class _HumanVerificationCatalogViewState
       ],
       _ => site,
     };
+    if (widget.sourceId == 'xykk' &&
+        !_categories.any((c) => c.name == _selectedCategory)) {
+      // Harvest replaced the seed list and the selected chip
+      // (AI短劇) is absent under that exact name: follow the
+      // listing actually on screen by its type id instead of
+      // resolving to the first chip （全部） while AI短劇 works
+      // are showing (Chen 2027-01-01).
+      const typeNames = {
+        '2': '電視劇', '34': '短劇', '38': 'AI短劇', '1': '電影',
+        '4': '動漫', '29': '綜藝', '13': '陸劇', '20': '韓劇',
+        '16': '美劇', '15': '日劇', '14': '台劇', '21': '港劇',
+        '31': '海外劇', '22': '紀錄片',
+      };
+      final typeId = RegExp(r'/(?:browse|filter)/(\d+)(?:[-.]|$)')
+          .firstMatch(Uri.tryParse(_catalogCurrentUrl)?.path ?? '')
+          ?.group(1);
+      final followed = typeNames[typeId];
+      if (followed != null &&
+          _categories.any((c) => c.name == followed)) {
+        _selectedCategory = followed;
+      }
+    }
     _selectedCategory = verificationResolveCategory(
       _categories,
       _selectedCategory,

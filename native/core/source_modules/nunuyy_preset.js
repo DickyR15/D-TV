@@ -370,23 +370,71 @@ function detail(sourceId) {
     (parsed.cat === "dianying" ||
       chapters.every(function (c) { return isVersionLabel(c.title); }));
   if (foldVersions) {
-    var primary = chapters[0];
-    var variantUrls = [];
-    for (var vi = 1; vi < chapters.length; vi++) {
-      if (chapters[vi].pageUrl && variantUrls.indexOf(chapters[vi].pageUrl) < 0) {
-        variantUrls.push(chapters[vi].pageUrl);
+    // Chen 2027-01-01: a version line with no playable data is
+    // deleted, never kept as a dead choice. Probe each folded
+    // version's plays once at detail: one playable version
+    // stays alone, several playable versions keep main/backup
+    // auto-switch, none playable means the work has no
+    // playable episode at all (formal empty detail, not a
+    // fake 正片 that fails on play). A probe transport error
+    // keeps the version (unknown is not proven dead).
+    var playable = [];
+    for (var vi = 0; vi < chapters.length; vi++) {
+      var probeUrl = chapters[vi].pageUrl || "";
+      var probePath = probeUrl.replace(/^https?:\/\/[^/]+/i, "");
+      var hasPlays = true;
+      if (probePath) {
+        try {
+          // Direct fetch: an empty video_plays body is shorter
+          // than fetchPath's minimum-page guard and would read
+          // as a transport failure, keeping the dead line.
+          var probeRes = host.fetch({
+            url: activeBase + probePath,
+            headers: {
+              "User-Agent": UA,
+              "Referer": chapters[vi].referer || activeBase + "/"
+            },
+            timeoutMs: 6000,
+            limit: 2 * 1024 * 1024,
+            acceptStatus: [400, 403, 404, 500]
+          });
+          if (!probeRes || probeRes.status >= 400) {
+            throw new Error("probe HTTP " + (probeRes && probeRes.status));
+          }
+          var probeJson = JSON.parse(str(probeRes.body));
+          var plays = (probeJson && Array.isArray(probeJson.video_plays))
+            ? probeJson.video_plays : [];
+          hasPlays = plays.some(function (entry) {
+            return entry && str(entry.play_data).trim() !== "";
+          });
+        } catch (probeError) {
+          hasPlays = true;
+        }
       }
+      if (hasPlays) playable.push(chapters[vi]);
     }
-    chapters = [{
-      id: primary.id,
-      source: host.source,
-      title: "正片",
-      name: "正片",
-      currentEpisode: 1,
-      pageUrl: primary.pageUrl,
-      referer: primary.referer,
-      playbackVariants: variantUrls
-    }];
+    if (!playable.length) {
+      chapters = [];
+    } else {
+      var primary = playable[0];
+      var variantUrls = [];
+      for (var vj = 1; vj < playable.length; vj++) {
+        if (playable[vj].pageUrl &&
+            variantUrls.indexOf(playable[vj].pageUrl) < 0) {
+          variantUrls.push(playable[vj].pageUrl);
+        }
+      }
+      chapters = [{
+        id: primary.id,
+        source: host.source,
+        title: "正片",
+        name: "正片",
+        currentEpisode: 1,
+        pageUrl: primary.pageUrl,
+        referer: primary.referer,
+        playbackVariants: variantUrls
+      }];
+    }
   }
 
   // 數字集數按集號升序並顯示純數字；日期命名綜藝（20260905、
