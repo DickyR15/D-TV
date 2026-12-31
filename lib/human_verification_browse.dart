@@ -11276,10 +11276,11 @@ const _extractCardsJs = r"""
             // 2026-12-31: huaduys第一次海報一張一張出現).
             if (/(^|\.)huaduys\.(org|vip|com)$/i
                 .test(location.hostname)) {
-              for (const candidate of externalCovers) {
+              if (externalCovers.length) {
                 chainAdd('https://images.weserv.nl/?url=' +
-                  encodeURIComponent(
-                    candidate.replace(/^https?:\/\//i, '')));
+                  encodeURIComponent(externalCovers[0]
+                    .replace(/^https?:\/\//i, '')) +
+                  '&w=440&h=660&fit=inside&output=jpg&q=80');
               }
             }
             for (const candidate of externalCovers) {
@@ -11298,7 +11299,19 @@ const _extractCardsJs = r"""
             for (const address of fetchChain) {
               stage = 'http';
               try {
-                const r = await fetch(address, {credentials: isExternal ? 'omit' : 'include'});
+                const ctl = (typeof AbortController !== 'undefined')
+                    ? new AbortController() : null;
+                  const timer = ctl
+                    ? setTimeout(() => ctl.abort(), 4000) : null;
+                  let r;
+                  try {
+                    r = await fetch(address, {
+                      credentials: isExternal ? 'omit' : 'include',
+                      signal: ctl ? ctl.signal : undefined,
+                    });
+                  } finally {
+                    if (timer) clearTimeout(timer);
+                  }
                 if (!r.ok) throw new Error('http');
                 const blob = await r.blob();
                 stage = 'type';
@@ -18724,7 +18737,7 @@ class _HumanVerificationCatalogViewState
               sourceId: widget.sourceId,
               pending: verificationCapFetchPending(data),
               waits: getavCapFetchWaits,
-              maxWaits: 2,
+              maxWaits: 6,
             )) {
           getavCapFetchWaits++;
           unawaited(_scrollCatalogForLazy());

@@ -16,6 +16,8 @@ void main() {
       expect(knownTitleCorrection('第二個訊號', category: '韓劇'), '信號2');
       expect(knownTitleCorrection('訊號2外傳', category: '電視劇'), '');
       expect(knownTitleCorrection('信號2', category: '電視劇'), '');
+      expect(knownTitleCorrection('飢餓遊戲收穫日出', category: '電影'),
+          '飢餓遊戲：黎明收割');
     });
 
     test('訊號 alone only corrects in a TV category', () {

@@ -614,9 +614,28 @@ function detail(sourceId) {
   if (!best) {
     throw new Error("可可影視這部影片暫無可播放線路");
   }
+  // Movie/version folding: a film block may list several
+  // version/line entries （正片/HD/4K/語言版） with no episode
+  // numbers; those are lines of one film, not episodes 1..N
+  // (Chen 2027-01-01: 飢餓遊戲電影顯示共2集）. Keep the first
+  // as the single chapter; resolveMedia enumerates other
+  // source blocks as fallback lines. Real numbered episodes
+  // and date/variety labels keep every entry.
+  var bestLinks = best.links;
+  if (bestLinks.length > 1) {
+    var numbered = 0;
+    for (var v = 0; v < bestLinks.length; v++) {
+      var vLabel = String(bestLinks[v].label || "").trim();
+      if (!isVersionLabel(vLabel) && episodeNumberOf(vLabel) !== null) numbered++;
+    }
+    var movieLike = /電影|电影/.test(typeText) || tags.indexOf("電影") >= 0;
+    if (numbered === 0 && (movieLike || bestLinks.length <= 4)) {
+      bestLinks = [bestLinks[0]];
+    }
+  }
   var chapters = [];
-  for (var c = 0; c < best.links.length; c++) {
-    var link = best.links[c];
+  for (var c = 0; c < bestLinks.length; c++) {
+    var link = bestLinks[c];
     var rawLabel = String(link.label || "").trim();
     var versionLabel = isVersionLabel(rawLabel);
     var extracted = versionLabel ? null : episodeNumberOf(rawLabel);
@@ -628,7 +647,7 @@ function detail(sourceId) {
     var episodeTitle;
     if (versionLabel) {
       episodeTitle = rawLabel;
-    } else if (best.links.length === 1) {
+    } else if (bestLinks.length === 1) {
       episodeTitle = "1";
     } else if (extracted !== null) {
       episodeTitle = String(extracted);

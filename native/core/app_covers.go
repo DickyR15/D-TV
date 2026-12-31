@@ -1208,13 +1208,20 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 			var nodeFailureErr error
 			if coverSource == sourceDuoduo {
 				data, startIndex, err = cache.downloadDuoduoPosterPair(ctx, drama, attempts)
-			} else if coverSource != sourceHongguo &&
-				!nativeCoverRetrySource(coverSource) && len(attempts) > 1 {
-				// Busy-host sources race their variants/mirrors
-				// (see downloadCoverAttemptsRaced) instead of
-				// walking them serially through 3.5s hangs.
-				data, err = cache.downloadCoverAttemptsRaced(ctx, drama, coverSource, attempts)
+			} else if coverSource != sourceHongguo && len(attempts) > 1 {
+				// Busy-host and retry-matrix sources race their
+				// variants/mirrors instead of walking serially:
+				// javrate first posters all stalled on variant 1
+				// then landed together (Chen 2027-01-01).
+				// Retry-matrix races only the head variants;
+				// the serial walk remains as tail fallback.
+				raceAttempts := attempts
 				startIndex = len(attempts)
+				if nativeCoverRetrySource(coverSource) && len(attempts) > 4 {
+					raceAttempts = attempts[:4]
+					startIndex = 4
+				}
+				data, err = cache.downloadCoverAttemptsRaced(ctx, drama, coverSource, raceAttempts)
 				if err != nil {
 					nodeFailureAddress = drama.Cover
 					nodeFailureErr = err

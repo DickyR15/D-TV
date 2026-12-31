@@ -1037,6 +1037,12 @@ bool isYearEpisodeBadgeTitle(String title) {
 /// rewrites, and 訊號 alone corrects only in a TV category
 /// (it is otherwise a disambiguation term).
 const _knownTitleAliases = <String, List<String>>{
+  '飢餓遊戲：黎明收割': [
+    '飢餓遊戲收穫日出',
+    '飢餓遊戲：收穫日出',
+    '饥饿游戏：收获日出',
+    '飢餓遊戲前傳：黎明反擊',
+  ],
   '信號2': [
     '訊號2',
     '讯号2',
