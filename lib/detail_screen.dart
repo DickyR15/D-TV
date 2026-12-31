@@ -1044,7 +1044,11 @@ class _DetailScreenState extends State<DetailScreen> {
           bottom: false,
           child: Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1200),
+              // Maximized desktop/TV windows must use the width
+              // (Chen 2026-12-31: detail sat in the centre only);
+              // the cap only stops ultrawide stretch. Episode and
+              // cast columns already adapt to the wider pane.
+              constraints: const BoxConstraints(maxWidth: 1800),
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   if (!allowed) {

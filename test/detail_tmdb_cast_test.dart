@@ -190,6 +190,20 @@ void main() {
     );
   });
 
+  testWidgets('maximized window detail uses the width, not centre only', (
+    tester,
+  ) async {
+    final repository = _CastFixtureRepository(episodeCount: 12);
+    await _pumpDetail(tester, drama: fanren, repository: repository);
+    // 1920-wide window: the old 1200 cap left the detail centred
+    // with empty sides (Chen 2026-12-31).
+    final overview = tester.getRect(
+      find.byKey(const ValueKey('tv-detail-synopsis-scroll')),
+    );
+    expect(overview.left, lessThan(200));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('phone detail shows cast and chips above the episode grid', (
     tester,
   ) async {
