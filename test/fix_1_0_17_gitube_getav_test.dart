@@ -208,8 +208,19 @@ void main() {
         verificationDetailPollInterval(detailMode: true),
         const Duration(milliseconds: 350),
       );
+      // Catalog entry polls fast too (javrate/xo sat on
+      // 讀不到作品 then suddenly showed posters); only
+      // Jable keeps the verified 2s cadence.
       expect(
-        verificationDetailPollInterval(detailMode: false),
+        verificationDetailPollInterval(detailMode: false, sourceId: 'xo'),
+        const Duration(milliseconds: 350),
+      );
+      expect(
+        verificationDetailPollInterval(detailMode: false, sourceId: 'javrate'),
+        const Duration(milliseconds: 350),
+      );
+      expect(
+        verificationDetailPollInterval(detailMode: false, sourceId: 'jable'),
         const Duration(seconds: 2),
       );
       // Bound scales with cadence: shell wait stays bounded
@@ -281,14 +292,72 @@ void main() {
     );
   });
 
+  test('gitube alias-concatenated titles enter detail (Chen 2026-12-31)', () {
+    // Card titles concatenate aliases; detail carries one.
+    // Duplicate/alias titles must not read as not-found.
+    expect(
+      verificationGimyaiTitleMatches(
+        '哈利·波特與魔法石2026 哈利波特：神祕的魔法石',
+        '哈利波特：神祕的魔法石',
+      ),
+      isTrue,
+    );
+    expect(verificationGimyaiTitleMatches('第二個訊號 信號2', '信號2'), isTrue);
+    expect(verificationGimyaiTitleMatches('哈利·波特與魔法石2026', '東張西望粵語'), isFalse);
+    final fallback = Drama(
+      id: 'xykk:490355',
+      source: 'xykk',
+      sourceId: '490355',
+      title: '第二個訊號 信號2',
+    );
+    final parsed = verificationGimyaiWebDetail({
+      'url': 'https://gitube.tv/title/490355.html',
+      'title': '信號2',
+      'covers': [],
+      'meta': [],
+      'genreIds': [],
+      'cards': [],
+      'lines': [
+        {
+          'label': '清晰雲',
+          'episodes': [
+            {
+              'label': '第 1 集',
+              'url': 'https://gitube.tv/watch/490355-1-1.html',
+            },
+          ],
+        },
+      ],
+    }, fallback);
+    expect(parsed, isNotNull);
+    expect(parsed!.detail.episodes.length, 1);
+  });
+
   test('gitube slug-redirect detail still binds by episode id', () {
     final fallback = Drama(
-      id: 'xykk:460076', source: 'xykk', sourceId: '460076', title: '太玄胎珠傳');
+      id: 'xykk:460076',
+      source: 'xykk',
+      sourceId: '460076',
+      title: '太玄胎珠傳',
+    );
     final parsed = verificationGimyaiWebDetail({
       'url': 'https://gitube.tv/title/taixuan-460076.html',
-      'title': '太玄胎珠傳', 'covers': [], 'meta': [], 'genreIds': [], 'cards': [],
-      'lines': [{'label': '清晰雲', 'episodes': [
-        {'label': '第 1 集', 'url': 'https://gitube.tv/watch/460076-1-1.html'}]}],
+      'title': '太玄胎珠傳',
+      'covers': [],
+      'meta': [],
+      'genreIds': [],
+      'cards': [],
+      'lines': [
+        {
+          'label': '清晰雲',
+          'episodes': [
+            {
+              'label': '第 1 集',
+              'url': 'https://gitube.tv/watch/460076-1-1.html',
+            },
+          ],
+        },
+      ],
     }, fallback);
     expect(parsed, isNotNull);
     expect(parsed!.detail.episodes.length, 1);

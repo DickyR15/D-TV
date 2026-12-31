@@ -483,13 +483,13 @@ func (client *yeguoAPIClient) discoverConfigurationAt(ctx context.Context, site 
 	sort.SliceStable(imports, func(i, j int) bool {
 		return !strings.Contains(imports[i][1], ",") && strings.Contains(imports[j][1], ",")
 	})
+	// First catalog was slow (Chen 2026-12-31): imports were
+	// fetched serially, up to 20 scripts, before the first API
+	// call could even start. Fetch bounded-parallel (6), then
+	// parse in site order so the result matches the serial walk.
+	var addresses []string
 	seen := map[string]bool{}
-	var lastErr error
-	var access *yeguoAccess
 	for _, imported := range imports {
-		if access != nil && apiBase != "" {
-			break
-		}
 		if len(imported[1]) > 2400 {
 			continue
 		}
@@ -497,16 +497,39 @@ func (client *yeguoAPIClient) discoverConfigurationAt(ctx context.Context, site 
 		if address == "" || seen[address] {
 			continue
 		}
-		if len(seen) >= 20 {
+		if len(addresses) >= 20 {
 			break
 		}
 		seen[address] = true
-		body, err := d.fetchProviderText(ctx, address, pageURL)
-		if err != nil {
-			lastErr = err
+		addresses = append(addresses, address)
+	}
+	bodies := make([]string, len(addresses))
+	errs := make([]error, len(addresses))
+	{
+		sem := make(chan struct{}, 6)
+		var group sync.WaitGroup
+		for index, address := range addresses {
+			group.Add(1)
+			go func() {
+				defer group.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				bodies[index], errs[index] = d.fetchProviderText(ctx, address, pageURL)
+			}()
+		}
+		group.Wait()
+	}
+	var lastErr error
+	var access *yeguoAccess
+	for index, body := range bodies {
+		if errs[index] != nil {
+			lastErr = errs[index]
 			var backoff *requestBackoff
-			if errors.As(err, &backoff) || ctx.Err() != nil {
-				return nil, err
+			if errors.As(errs[index], &backoff) || ctx.Err() != nil {
+				if access == nil {
+					return nil, errs[index]
+				}
+				break
 			}
 			continue
 		}
@@ -515,6 +538,9 @@ func (client *yeguoAPIClient) discoverConfigurationAt(ctx context.Context, site 
 		}
 		if access == nil {
 			access = parseYeguoPublicConfiguration(body)
+		}
+		if access != nil && apiBase != "" {
+			break
 		}
 	}
 	if access == nil {

@@ -864,7 +864,7 @@ bool isVerificationCatalogCard(
 /// homepage fully rendered, status stuck on 正在等待頁面完成）.
 enum VerificationCatalogEntry { challenge, enter, wait, failed }
 
-const verificationCatalogEmptyPollLimit = 15;
+const verificationCatalogEmptyPollLimit = 60;
 
 VerificationCatalogEntry verificationCatalogEntryDecision({
   required bool challenge,
@@ -12582,8 +12582,12 @@ bool verificationDetailSkipsNative(String sourceId) => sourceId == 'xykk';
 /// The empty-poll bound scales with it so the total shell
 /// wait stays comparable (~60s at 2s, ~31s at 350ms with
 /// onPageFinished also extracting immediately).
-Duration verificationDetailPollInterval({required bool detailMode}) =>
-    detailMode ? const Duration(milliseconds: 350) : const Duration(seconds: 2);
+Duration verificationDetailPollInterval({
+  required bool detailMode,
+  String sourceId = '',
+}) => detailMode || sourceId != 'jable'
+    ? const Duration(milliseconds: 350)
+    : const Duration(seconds: 2);
 
 int verificationDetailEmptyPollLimit({required bool detailMode}) =>
     detailMode ? 90 : 30;
@@ -12966,11 +12970,28 @@ bool verificationGimyaiTitleMatches(String cardTitle, String detailTitle) {
   final card = _gimyTitleIdentityKey(cardTitle);
   final detail = _gimyTitleIdentityKey(detailTitle);
   if (card.isEmpty || detail.isEmpty || card == detail) return true;
-  for (final segment in cardTitle.split(RegExp(r'[/／]'))) {
-    if (_gimyTitleIdentityKey(segment) == detail) return true;
+  // gitube cards concatenate aliases with a space and a year
+  // (哈利·波特與魔法石2026 哈利波特：神祕的魔法石 / 第二個訊號
+  // 信號2) while the detail page carries one alias only. The
+  // episode anchors already bind the work id; a contained
+  // alias of meaningful length proves the same work, and a
+  // wholly different title still mismatches (Chen 2026-12-31:
+  // both titles failed detail as no-episodes).
+  if (detail.runes.length >= 3 && card.contains(detail)) return true;
+  if (card.runes.length >= 3 && detail.contains(card)) return true;
+  for (final segment in cardTitle.split(RegExp(r'[/／\s]+'))) {
+    final key = _gimyTitleIdentityKey(segment);
+    if (key.runes.length >= 3 &&
+        (key == detail || detail.contains(key) || key.contains(detail))) {
+      return true;
+    }
   }
-  for (final segment in detailTitle.split(RegExp(r'[/／]'))) {
-    if (_gimyTitleIdentityKey(segment) == card) return true;
+  for (final segment in detailTitle.split(RegExp(r'[/／\s]+'))) {
+    final key = _gimyTitleIdentityKey(segment);
+    if (key.runes.length >= 3 &&
+        (key == card || card.contains(key) || key.contains(card))) {
+      return true;
+    }
   }
   return false;
 }
@@ -14522,6 +14543,7 @@ class _HumanVerificationCatalogViewState
   // loaded without a challenge but yielded no readable works.
   // Reset by a challenge (user still verifying) or by entering.
   int _catalogEmptyPolls = 0;
+  bool _catalogEntryBusy = false;
   bool _catalogEntryFailed = false;
   // onCatalogEntered fires at most once per view instance, even
   // when entry passes through both _maybeEnterCatalog and a
@@ -14903,7 +14925,10 @@ class _HumanVerificationCatalogViewState
     );
     switch (next.action) {
       case VerificationMirrorAction.reloadSame:
-        setState(() { _showWebView = false; _status = '正在載入…'; });
+        setState(() {
+          _showWebView = false;
+          _status = '正在載入…';
+        });
         await _stopLoading();
         await _loadUrl(_activeSeedUrl);
       case VerificationMirrorAction.advance:
@@ -15021,6 +15046,7 @@ class _HumanVerificationCatalogViewState
     _verifyPoll = Timer.periodic(
       verificationDetailPollInterval(
         detailMode: widget.initialDetailDrama != null,
+        sourceId: widget.sourceId,
       ),
       (_) {
         // Play mode too: if the page-finished callback is missed (load
@@ -17742,9 +17768,24 @@ class _HumanVerificationCatalogViewState
       unawaited(_playInitialWithLineFallback());
       return;
     }
-    if (_verified || _busy || _catalogEntryFailed) return;
-    // Give the challenge page a moment to settle / auto-pass.
-    await Future<void>.delayed(const Duration(milliseconds: 800));
+    if (_verified || _busy || _catalogEntryFailed || _catalogEntryBusy) {
+      return;
+    }
+    // No fixed settle delay: extraction itself reads the
+    // current page, and the 350ms poll re-reads until cards
+    // render. The old 800ms delay on a 2s poll made javrate/xo
+    // sit on 讀不到作品 then suddenly show posters (Chen
+    // 2026-12-31). Jable keeps its verified cadence via the
+    // poll interval above.
+    _catalogEntryBusy = true;
+    try {
+      await _maybeEnterCatalogOnce();
+    } finally {
+      _catalogEntryBusy = false;
+    }
+  }
+
+  Future<void> _maybeEnterCatalogOnce() async {
     final data = await _extract(_extractCardsJs);
     if (!mounted || data == null) return;
     final pageUrl = '${data['url'] ?? ''}';
@@ -17765,7 +17806,10 @@ class _HumanVerificationCatalogViewState
         return;
       }
       await _stopLoading();
-      setState(() { _showWebView = false; _status = '正在載入…'; });
+      setState(() {
+        _showWebView = false;
+        _status = '正在載入…';
+      });
       await _loadUrl(widget.config.url);
       return;
     }
@@ -17783,6 +17827,8 @@ class _HumanVerificationCatalogViewState
           'gimyai',
           'getav',
           'huangguo-video',
+          'javrate',
+          'xo',
         }.contains(widget.sourceId) &&
         items.length < 3 &&
         _catalogEmptyPolls < 8;
@@ -17861,7 +17907,7 @@ class _HumanVerificationCatalogViewState
         });
         return;
       case VerificationCatalogEntry.wait:
-        setState(() => _status = '驗證頁已載入但讀不到作品，正在等待頁面完成…');
+        setState(() => _status = '正在載入目錄…');
         return;
       case VerificationCatalogEntry.failed:
         // A seed that loads but never yields works (blank/error
@@ -22443,7 +22489,10 @@ class _HumanVerificationCatalogViewState
                     // WebView stays alive (session/fingerprint) under the
                     // catalog grid; it is the data path, not just verification.
                     Positioned.fill(child: _webview()),
-                    if (!_verified && !_showWebView && widget.initialDetailDrama == null && widget.initialPlayUrl == null)
+                    if (!_verified &&
+                        !_showWebView &&
+                        widget.initialDetailDrama == null &&
+                        widget.initialPlayUrl == null)
                       Positioned.fill(
                         child: ColoredBox(
                           color: Theme.of(context).scaffoldBackgroundColor,

@@ -58,9 +58,20 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 350));
     expect(tester.takeException(), isNull);
-    for (final label in ['最近觀看', '我的收藏', '紅果熱播榜', '真人熱播榜', 'AI熱播榜', '漫劇熱播榜', '瀏覽']) {
+    for (final label in [
+      '最近觀看',
+      '我的收藏',
+      '紅果熱播榜',
+      '真人熱播榜',
+      'AI熱播榜',
+      '漫劇熱播榜',
+      '瀏覽',
+    ]) {
       expect(find.text(label), findsWidgets, reason: label);
     }
+    // Left text enlarged with spacing (Chen 2026-12-31).
+    final label = tester.widget<Text>(find.text('紅果熱播榜').first);
+    expect(label.style!.fontSize, greaterThanOrEqualTo(17));
     // Logo subtitle fully inside the app bar, not clipped.
     final subtitle = tester.getRect(find.text('短劇・漫劇・AI 劇'));
     expect(subtitle.height, greaterThan(0));

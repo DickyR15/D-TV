@@ -3391,7 +3391,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                     PopupMenuItem(
                       height: formFactor == FormFactor.pad ? 60 : 48,
-                      value: 'display', child: Text('介面模式')),
+                      value: 'display',
+                      child: Text('介面模式'),
+                    ),
                     PopupMenuItem(
                       height: formFactor == FormFactor.pad ? 60 : 48,
                       value: 'about',
@@ -3753,50 +3755,50 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               fit: BoxFit.scaleDown,
               alignment: Alignment.centerLeft,
               child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'D TV',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: theme.colorScheme.onSurface,
-                    fontSize: 19,
-                    height: 1,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1.1,
-                    shadows: const [
-                      Shadow(color: Color(0x5533BFFF), blurRadius: 10),
-                    ],
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'D TV',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: theme.colorScheme.onSurface,
+                      fontSize: 19,
+                      height: 1,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.1,
+                      shadows: const [
+                        Shadow(color: Color(0x5533BFFF), blurRadius: 10),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '短劇・漫劇・AI 劇',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.5,
+                  const SizedBox(height: 2),
+                  Text(
+                    '短劇・漫劇・AI 劇',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.5,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 1),
-                const Text(
-                  '熱門榜單・收藏追劇・隨選即播',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: Color(0xFF70CFFF),
-                    fontSize: 8.5,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.2,
+                  const SizedBox(height: 1),
+                  const Text(
+                    '熱門榜單・收藏追劇・隨選即播',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Color(0xFF70CFFF),
+                      fontSize: 8.5,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.2,
+                    ),
                   ),
-                ),
-              ],
+                ],
               ),
             ),
           ),
@@ -4230,21 +4232,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     return LayoutBuilder(
       builder: (context, constraints) {
+        // Chen 2026-12-31: spacing grew but left text stayed
+        // small on Windows/macOS/Android. Label and icon grow
+        // with the widened rail on every non-TV form factor.
         final itemHeight = television
             ? 62.0
             : pad
-            ? 52.0
-            : (40.0 * scale).clamp(36.0, 44.0).toDouble();
+            ? 56.0
+            : (46.0 * scale).clamp(42.0, 50.0).toDouble();
         final iconSize = television
             ? 24.0
             : pad
-            ? 23.0
-            : (19.0 * scale).clamp(17.0, 20.0).toDouble();
+            ? 25.0
+            : (21.0 * scale).clamp(19.0, 22.0).toDouble();
         final labelSize = television
             ? 16.0
             : pad
-            ? 16.0
-            : (13.5 * scale).clamp(12.5, 14.5).toDouble();
+            ? 17.5
+            : (15.5 * scale).clamp(14.5, 16.5).toDouble();
         final verticalPadding = television ? 7.0 : (pad ? 6.0 : 1.0);
 
         return Focus(
@@ -4255,9 +4260,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             width: sideWidth,
             child: Padding(
               padding: EdgeInsets.symmetric(
-                  horizontal: pad ? 12 : 7,
-                  vertical: pad ? 10 : 6,
-                ),
+                horizontal: pad ? 12 : 7,
+                vertical: pad ? 10 : 6,
+              ),
               child: television
                   ? SingleChildScrollView(
                       child: Column(
