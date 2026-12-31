@@ -83,9 +83,12 @@ class _CatalogFiltersState extends State<CatalogFilters> {
   @override
   Widget build(BuildContext context) {
     final television = AppLayout.isTelevision(context);
+    final pad = AppLayout.isPad(context);
     return SizedBox(
       height: television
           ? 64
+          : pad
+          ? 68
           : max(52, MediaQuery.textScalerOf(context).scale(14) + 28),
       child: Row(
         children: [
@@ -102,7 +105,7 @@ class _CatalogFiltersState extends State<CatalogFilters> {
                   for (final entry in widget.categories)
                     Padding(
                       key: _anchors.putIfAbsent(entry.id, GlobalKey.new),
-                      padding: const EdgeInsets.only(right: 6),
+                      padding: EdgeInsets.only(right: pad ? 10 : 6),
                       child: PressScale(
                         child: ChoiceChip(
                         key: ValueKey('category-${entry.id}'),

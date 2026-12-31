@@ -41,7 +41,12 @@ Future<T?> _lanPanel<T>(
     isDismissible: dismissible,
     enableDrag: dismissible,
     showDragHandle: true,
-    constraints: const BoxConstraints(maxWidth: 720),
+    constraints: BoxConstraints(
+              maxWidth: AppLayout.contentMaxWidth(
+                MediaQuery.sizeOf(context).width,
+                AppLayout.formFactorOf(context),
+              ),
+            ),
     builder: (context) {
       final keyboard = MediaQuery.viewInsetsOf(context).bottom;
       final available = max(
@@ -223,7 +228,12 @@ class _LanSyncScreenState extends State<LanSyncScreen> {
           bottom: true,
           child: Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 720),
+              constraints: BoxConstraints(
+              maxWidth: AppLayout.contentMaxWidth(
+                MediaQuery.sizeOf(context).width,
+                AppLayout.formFactorOf(context),
+              ),
+            ),
               child: ListView(
                 controller: _screenScrollController,
                 padding: EdgeInsets.fromLTRB(
@@ -1015,7 +1025,12 @@ class _LanConflicts extends StatelessWidget {
         appBar: AppBar(title: const Text('處理紀錄衝突')),
         body: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
+            constraints: BoxConstraints(
+              maxWidth: AppLayout.contentMaxWidth(
+                MediaQuery.sizeOf(context).width,
+                AppLayout.formFactorOf(context),
+              ),
+            ),
             child: records.isEmpty
                 ? const Center(child: Text('沒有待處理的衝突'))
                 : ListView.builder(

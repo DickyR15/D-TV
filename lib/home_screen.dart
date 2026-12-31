@@ -1242,6 +1242,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         tooltip: dark ? '切換淺色主題' : '切換深色主題',
         constraints: compact
             ? const BoxConstraints.tightFor(width: 38, height: 38)
+            : AppLayout.isPad(context)
+            ? const BoxConstraints.tightFor(width: 52, height: 52)
             : null,
         onPressed: () {
           _resetBackConfirmation();
@@ -3094,7 +3096,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             // themes; keep action icons readable over it.
             foregroundColor: fullWidthBrandBar ? Colors.white : null,
             toolbarHeight: compactBrandBar
-                ? 56
+                ? (formFactor == FormFactor.pad ? 68 : 56)
                 : wide
                 ? _brandBannerHeight(constraints.maxWidth) + 12
                 : null,
@@ -3139,7 +3141,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 const SizedBox(width: 8),
                 SizedBox(
                   width: searchFieldWidth,
-                  height: 48,
+                  height: formFactor == FormFactor.pad ? 52 : 48,
                   child: television
                       ? RemoteTarget(
                           key: const ValueKey('tv-search-trigger'),
@@ -3362,6 +3364,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   },
                   itemBuilder: (_) => [
                     PopupMenuItem(
+                      height: formFactor == FormFactor.pad ? 60 : 48,
                       value: 'users',
                       child: Focus(
                         key: const ValueKey('home-more-users-focus'),
@@ -3381,12 +3384,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         child: const Text('使用者管理'),
                       ),
                     ),
-                    const PopupMenuItem(
+                    PopupMenuItem(
+                      height: formFactor == FormFactor.pad ? 60 : 48,
                       value: 'settings',
                       child: Text('設定與備份'),
                     ),
-                    const PopupMenuItem(value: 'display', child: Text('介面模式')),
-                    const PopupMenuItem(
+                    PopupMenuItem(
+                      height: formFactor == FormFactor.pad ? 60 : 48,
+                      value: 'display', child: Text('介面模式')),
+                    PopupMenuItem(
+                      height: formFactor == FormFactor.pad ? 60 : 48,
                       value: 'about',
                       child: Text('關於$appName'),
                     ),
@@ -3613,8 +3620,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               )
             : iconOnly
             ? SizedBox(
-                width: 40,
-                height: 40,
+                width: AppLayout.isPad(context) ? 52 : 40,
+                height: AppLayout.isPad(context) ? 52 : 40,
                 child: Icon(
                   Icons.public_rounded,
                   size: 21,
@@ -3622,7 +3629,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ),
               )
             : Container(
-                height: 42,
+                height: AppLayout.isPad(context) ? 52 : 42,
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 decoration: BoxDecoration(
                   color: Theme.of(context).colorScheme.surfaceContainerHigh,
@@ -3733,15 +3740,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// Uses the full title area without obscuring the first row of posters.
   Widget _compactBrandHeader({required double width}) {
     final theme = Theme.of(context);
+    final pad = AppLayout.isPad(context);
     return SizedBox(
       width: width.clamp(150.0, 360.0).toDouble(),
-      height: 48,
+      height: pad ? 62 : 48,
       child: Row(
         children: [
-          const DtvBrandMark(size: 32),
+          DtvBrandMark(size: pad ? 38 : 32),
           const SizedBox(width: 10),
           Expanded(
-            child: Column(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
@@ -3786,6 +3797,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 ),
               ],
+              ),
             ),
           ),
         ],
@@ -4097,12 +4109,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return KeyEventResult.ignored;
     }
 
-    final screenHeight = MediaQuery.sizeOf(context).height;
+    final screenSize = MediaQuery.sizeOf(context);
+    final screenHeight = screenSize.height;
     final scale = (screenHeight / 820.0).clamp(0.84, 1.08).toDouble();
-    // Desktop navigation is a compact fixed rail. Window width never changes
-    // the rail or button sizes, preventing a stretched, uneven sidebar.
-    final sideWidth = television ? 176.0 : 168.0;
-    final sideButtonWidth = sideWidth - 14.0;
+    final formFactor = AppLayout.formFactorOf(context);
+    final pad = formFactor == FormFactor.pad;
+    // Desktop window keeps a compact fixed rail; pad/car width scales
+    // with the screen so labels stay whole and touch targets grow.
+    final sideWidth = AppLayout.sideNavigationWidth(
+      screenSize.width,
+      formFactor,
+    );
+    final sideButtonWidth = sideWidth - (pad ? 24.0 : 14.0);
 
     Widget buildEntry(
       ({int tab, IconData icon, String label}) entry, {
@@ -4133,7 +4151,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           },
           label: entry.label,
           padding: EdgeInsets.symmetric(
-            horizontal: television ? 7 : 10,
+            horizontal: television ? 7 : (pad ? 14 : 10),
             vertical: verticalPadding,
           ),
           radius: 11,
@@ -4214,14 +4232,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       builder: (context, constraints) {
         final itemHeight = television
             ? 62.0
+            : pad
+            ? 52.0
             : (40.0 * scale).clamp(36.0, 44.0).toDouble();
         final iconSize = television
             ? 24.0
+            : pad
+            ? 23.0
             : (19.0 * scale).clamp(17.0, 20.0).toDouble();
         final labelSize = television
             ? 16.0
+            : pad
+            ? 16.0
             : (13.5 * scale).clamp(12.5, 14.5).toDouble();
-        final verticalPadding = television ? 7.0 : 1.0;
+        final verticalPadding = television ? 7.0 : (pad ? 6.0 : 1.0);
 
         return Focus(
           canRequestFocus: false,
@@ -4230,7 +4254,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           child: SizedBox(
             width: sideWidth,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
+              padding: EdgeInsets.symmetric(
+                  horizontal: pad ? 12 : 7,
+                  vertical: pad ? 10 : 6,
+                ),
               child: television
                   ? SingleChildScrollView(
                       child: Column(
@@ -4238,7 +4265,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         children: [
                           for (final entry in entries)
                             Padding(
-                              padding: const EdgeInsets.only(bottom: 5),
+                              padding: EdgeInsets.only(bottom: pad ? 10 : 5),
                               child: buildEntry(
                                 entry,
                                 itemHeight: itemHeight,
@@ -4256,7 +4283,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         children: [
                           for (final entry in entries)
                             Padding(
-                              padding: const EdgeInsets.only(bottom: 5),
+                              padding: EdgeInsets.only(bottom: pad ? 10 : 5),
                               child: buildEntry(
                                 entry,
                                 itemHeight: itemHeight,

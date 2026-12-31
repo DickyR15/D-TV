@@ -180,7 +180,12 @@ class _ResourceSettingsScreenState extends State<ResourceSettingsScreen> {
               : StatusPanel(title: '無法讀取設定', message: _error!, onRetry: _load)
         : Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 720),
+              constraints: BoxConstraints(
+              maxWidth: AppLayout.contentMaxWidth(
+                MediaQuery.sizeOf(context).width,
+                AppLayout.formFactorOf(context),
+              ),
+            ),
               child: TvFixedList(
                 padding: const EdgeInsets.all(20),
                 children: [

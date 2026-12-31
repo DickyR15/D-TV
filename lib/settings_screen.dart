@@ -457,7 +457,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
           alignment: Platform.isWindows ? Alignment.topLeft : Alignment.center,
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              maxWidth: Platform.isWindows ? double.infinity : 720,
+              maxWidth: Platform.isWindows
+                    ? double.infinity
+                    : AppLayout.contentMaxWidth(
+                        MediaQuery.sizeOf(context).width,
+                        AppLayout.formFactorOf(context),
+                      ),
             ),
             child: TvFixedList(
               padding: const EdgeInsets.all(16),

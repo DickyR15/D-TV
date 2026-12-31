@@ -173,7 +173,12 @@ class _DataSettingsScreenState extends State<DataSettingsScreen> {
       appBar: AppBar(title: const Text('資料')),
       body: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 720),
+          constraints: BoxConstraints(
+              maxWidth: AppLayout.contentMaxWidth(
+                MediaQuery.sizeOf(context).width,
+                AppLayout.formFactorOf(context),
+              ),
+            ),
           child: TvFixedList(
             padding: const EdgeInsets.all(16),
             children: [

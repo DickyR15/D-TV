@@ -69,6 +69,45 @@ ThemeData televisionTheme(ThemeData theme) {
   );
 }
 
+/// Touch-first theme for pad / car head units (Chen 2026-12-31: 車機
+/// 手指不好點). Main touch targets are at least 52dp; chips and list
+/// rows grow their hit area, not only their text. Phone density and
+/// TV remote focus (televisionTheme) are untouched.
+ThemeData padTheme(ThemeData theme) {
+  const button = ButtonStyle(
+    minimumSize: WidgetStatePropertyAll(Size(52, 52)),
+    padding: WidgetStatePropertyAll(
+      EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+    ),
+    textStyle: WidgetStatePropertyAll(TextStyle(fontSize: 16)),
+  );
+  return theme.copyWith(
+    visualDensity: const VisualDensity(horizontal: 0, vertical: 1),
+    iconButtonTheme: const IconButtonThemeData(
+      style: ButtonStyle(
+        minimumSize: WidgetStatePropertyAll(Size(52, 52)),
+        padding: WidgetStatePropertyAll(EdgeInsets.all(14)),
+      ),
+    ),
+    filledButtonTheme: const FilledButtonThemeData(style: button),
+    outlinedButtonTheme: const OutlinedButtonThemeData(style: button),
+    textButtonTheme: const TextButtonThemeData(style: button),
+    chipTheme: theme.chipTheme.copyWith(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      labelStyle: const TextStyle(fontSize: 15.5),
+    ),
+    listTileTheme: const ListTileThemeData(
+      minTileHeight: 68,
+      contentPadding: EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+      titleTextStyle: TextStyle(fontSize: 16.5),
+      subtitleTextStyle: TextStyle(fontSize: 14),
+    ),
+    popupMenuTheme: theme.popupMenuTheme.copyWith(
+      textStyle: const TextStyle(fontSize: 16),
+    ),
+  );
+}
+
 class AppDevice {
   const AppDevice({
     this.television = false,
@@ -373,6 +412,24 @@ class AppLayout extends InheritedWidget {
   static bool isWide(BuildContext context) =>
       formFactorOf(context) == FormFactor.pad ||
       formFactorOf(context) == FormFactor.window;
+
+  /// Side navigation width. Pad/car screens scale with the logical
+  /// width so labels (紅果熱播榜…) never truncate; TV and desktop
+  /// window keep their established fixed rails.
+  static double sideNavigationWidth(double width, FormFactor formFactor) =>
+      switch (formFactor) {
+        FormFactor.television => 176,
+        FormFactor.pad => (width * 0.19).clamp(208.0, 264.0).toDouble(),
+        _ => 168,
+      };
+
+  /// Content column cap for 設定與備份 and its sub-pages. Pad/car
+  /// screens use most of the width instead of a phone-width column;
+  /// phone/TV keep 720.
+  static double contentMaxWidth(double width, FormFactor formFactor) =>
+      formFactor == FormFactor.pad
+      ? (width * 0.94).clamp(720.0, 1120.0).toDouble()
+      : 720;
 
   static String displayModeLabel(
     String mode, {

@@ -935,7 +935,12 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
           appBar: AppBar(title: const Text('站源管理')),
           body: Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 720),
+              constraints: BoxConstraints(
+              maxWidth: AppLayout.contentMaxWidth(
+                MediaQuery.sizeOf(context).width,
+                AppLayout.formFactorOf(context),
+              ),
+            ),
               child: CustomScrollView(
                 // Keep the password gate and first advanced tiles built so
                 // TV focus targets exist below the general source list.
