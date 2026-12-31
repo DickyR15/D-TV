@@ -2719,6 +2719,9 @@ int verificationRemarkEpisodeCount(String remark) {
     RegExp(
       r'(?:更新至|更新到|更新|全|共)\s*(?:泄漏版|抢先版|搶先版)?\s*第?\s*([0-9]{1,4})\s*[集話话回期]',
     ),
+    // 劇兔 badges also read 更新第02集 / 全26 (no 集 unit).
+    RegExp(r'^更新\s*第\s*0*([0-9]{1,4})\s*[集話话回期]$'),
+    RegExp(r'^全\s*0*([0-9]{1,4})$'),
     RegExp(r'([0-9]{1,4})\s*[集期]全'),
     RegExp(r'第\s*([0-9]{1,4})\s*[集期]完結'),
     RegExp(r'^(?:更新至|更新到)\s*第?\s*([0-9]{1,4})$'),
@@ -2778,7 +2781,11 @@ Drama verificationCardDrama(
             config.sourceId == 'huangguo-video' ||
             // huaduys carries series （動漫/AI短劇）; a card with no
             // harvested count must not fabricate 共1集 either.
-            config.sourceId == 'huaduys')
+            config.sourceId == 'huaduys' ||
+            // 劇兔 series/short-drama cards badge 更新至N集/全N集;
+            // no harvested count must never fabricate 共1集
+            // (Chen 2026-12-31: 外部海報共多少集數是錯誤的).
+            config.sourceId == 'xykk')
       ? 0
       : 1;
   // 劇兔 cards concatenate alias + canonical title; display
@@ -2816,6 +2823,11 @@ Drama verificationCardDrama(
     // the bare year; a real runtime badge stays.
     badge: folded > 1 && folded >= remarkCount
         ? '共$folded集'
+        : remarkCount > 0 &&
+              !card.duration.contains('集') &&
+              !card.duration.contains('話') &&
+              !card.duration.contains('期')
+        ? '共$remarkCount集'
         : ppnixMovie &&
               remarkCount == 0 &&
               (card.duration.trim().isEmpty ||
@@ -2881,7 +2893,9 @@ VerificationCard verificationCardWithProvenEpisodeCount(
   VerificationCard card,
   CatalogUpdates updates,
 ) {
-  if (config.sourceId != 'ppnix' && config.sourceId != '5lxtv') {
+  if (config.sourceId != 'ppnix' &&
+      config.sourceId != '5lxtv' &&
+      config.sourceId != 'xykk') {
     return card;
   }
   final drama = verificationCardDrama(config, card);
@@ -10201,6 +10215,19 @@ const _extractCardsJs = r"""
         /(?:更新至|更新到|共|全)\s*第?\s*\d{1,4}\s*(?:集|话|話|期)|\d{1,4}\s*集全/);
       if (badge) duration = clean(badge[0]);
     }
+    // 劇兔 (gitube MacCMS) cards badge 更新至19集 / 更新至第08集 /
+    // 更新第02集 / 全03集 / 24集全 / 更新至30 / 全26 / 已完結.
+    // Harvesting only a runtime left duration empty, so Dart
+    // defaulted every poster to 共1集 (Chen 2026-12-31).
+    if (/(^|\.)gitube\.tv$/i.test(location.hostname)) {
+      const boxText = clean(box.textContent);
+      const badge = boxText.match(
+        /(?:更新至|更新到)\s*第?\s*0*\d{1,4}(?!\d)\s*(?:集|话|話|期)?|更新\s*第\s*0*\d{1,4}(?!\d)\s*(?:集|话|話|期)|(?:共|全)\s*0*\d{1,4}(?!\d)\s*(?:集|话|話|期)?|\d{1,4}\s*集全/);
+      if (badge) duration = clean(badge[0]);
+      else if (boxText.includes('已完結') || boxText.includes('已完结')) {
+        duration = '已完結';
+      }
+    }
     // ppnix poster anchor badges 「2026 8 / 30」 (year, current
     // episode / total; fused 「20268 / 30」 in one text node).
     // The denominator is the work's episode count and must
@@ -10645,9 +10672,34 @@ const _extractCardsJs = r"""
     } catch (e) { capturedPosters = 0; }
   }
   let posterDiag = null;
-  if (/(^|\.)getav\.net$/i.test(location.hostname)) {
+  // huaduys joins GetAV in-page poster-bytes fetch: its posters
+  // sit behind the same verification wall, and the native
+  // re-download (even with session) was the slow path while
+  // the wait logic already assumed capFetch pending counts —
+  // but this block was GetAV-gated, so huaduys pending was
+  // always 0 and no bytes ever landed (Chen 2026-12-31:
+  // huaduys海報載入慢). RSC pairing stays GetAV-only.
+  const posterBytesHost =
+    /(^|\.)(getav\.net|huaduys\.(org|vip|com))$/i
+      .test(location.hostname);
+  if (posterBytesHost) {
     try {
+      const placeholderCover = (cover) =>
+        /(^|[\/_.\-])(placeholder|blank|loading|logo|spacer|transparent|1x1)([\/_.\-]|$)|\.svg(\?|#|$)/i
+          .test(cover);
+      let ids = [];
+      let imgs = [];
+      let altImgs = [];
+      let altBound = 0;
+      let altNested = 0;
+      let bySlug = {};
+      let structPaired = new Set();
+      let ambiguous = 0;
+      let fallbackBound = 0;
+      let matched = 0;
+      let cardSlugs = new Set();
       let text = '';
+      if (/(^|\.)getav\.net$/i.test(location.hostname)) {
       try {
         const pushRe =
           /__next_f\.push\(\[\d+,\s*("(?:[^"\\]|\\.)*")\]\)/g;
@@ -10695,7 +10747,7 @@ const _extractCardsJs = r"""
           .match(/\/videos\/([^/?#"'\s]+)/i);
         return sm ? normSlug(sm[1].replace(/\.html?$/i, '')) : '';
       };
-      const cardSlugs = new Set();
+      cardSlugs = new Set();
       for (const card of cardsOut) {
         const slug = cardSlugOf(card.url);
         if (slug) cardSlugs.add(slug);
@@ -10722,7 +10774,7 @@ const _extractCardsJs = r"""
         }
         return hit;
       };
-      const ids = [];
+      ids = [];
       const idRe = /"([a-zA-Z0-9][a-zA-Z0-9_.-]{2,60})"/g;
       let im;
       while ((im = idRe.exec(text)) !== null) {
@@ -10749,7 +10801,7 @@ const _extractCardsJs = r"""
         }
         return cover;
       };
-      const imgs = [];
+      imgs = [];
       // The local-cover field also rides as local_img /
       // localImage, and its value as a one-element array or a
       // {url|src|path} object on the site-hosted （無碼/FC2)
@@ -10775,7 +10827,7 @@ const _extractCardsJs = r"""
       // names the work, never a nested actress/avatar image,
       // never a preview/sample/trailer address, and only to
       // fill a card localImg left coverless （寧缺勿錯圖）.
-      const altImgs = [];
+      altImgs = [];
       // Sibling-field name variants (snake_case, *Image,
       // plural arrays) and array/object values ride the same
       // site-hosted rows; collect them under the same strict
@@ -10910,9 +10962,9 @@ const _extractCardsJs = r"""
         const at = fieldDepthInSpan(span, pos);
         return at.depth === 1 && at.brackets === 0;
       };
-      const bySlug = {};
+      bySlug = {};
       const bySlugDist = {};
-      const structPaired = new Set();
+      structPaired = new Set();
       let ambiguous = 0;
       let fallbackBound = 0;
       // A placeholder/logo cover bound first (series/SEO
@@ -11041,6 +11093,7 @@ const _extractCardsJs = r"""
           }
         }
       }
+      } // end GetAV RSC pairing
       // Poster-bytes fetch fallback (Chen 2026-12-23 log:
       // 無碼 withCover=40/40 all site-hosted addresses, but
       // captured=0 — capNoImg+capTainted covered every card,
@@ -11162,7 +11215,8 @@ const _extractCardsJs = r"""
             try {
               host = new URL(candidate, location.href).hostname;
             } catch (e) { continue; }
-            if (/(^|\.)getav\.net$/i.test(host)) {
+            if (/(^|\.)(getav\.net|huaduys\.(org|vip|com))$/i
+                .test(host)) {
               cover = candidate;
               break;
             }
@@ -18109,7 +18163,7 @@ class _HumanVerificationCatalogViewState
           sourceId: widget.sourceId,
           pending: verificationCapFetchPending(data),
           waits: _getavCapFetchWaits,
-          maxWaits: widget.sourceId == 'getav' ? 1 : 0,
+          maxWaits: widget.sourceId == 'getav' ? 1 : 2,
         )) {
       _getavCapFetchWaits++;
       setState(() => _status = '作品已載入，正在等待海報…');

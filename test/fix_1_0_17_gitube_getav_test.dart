@@ -253,6 +253,16 @@ void main() {
     });
   });
 
+  test('huaduys poster bytes fetch actually runs in-page', () {
+    // The wait existed since +1711 but the fetch block was
+    // GetAV-gated: huaduys pending was always 0, no bytes
+    // landed, posters took the slow native path.
+    final script = verificationExtractCardsScript;
+    expect(script, contains('posterBytesHost'));
+    expect(script, contains(r'huaduys\.(org|vip|com)'));
+    expect(script, contains('end GetAV RSC pairing'));
+  });
+
   test('huaduys poster bytes wait like GetAV (Chen 2026-12-30)', () {
     expect(
       verificationGetavCapFetchWait(
@@ -535,6 +545,56 @@ void main() {
       );
       expect(verificationGimyaiWebDetail(payload(), cached), isNotNull);
     }
+  });
+
+  test('gitube poster badge carries real episode count', () {
+    // Chen 2026-12-31: 劇兔外部海報共多少集數是錯誤的 — every
+    // card read 共1集 because the site badge was never harvested
+    // and Dart defaulted episodes to 1.
+    final config = humanVerificationConfigs['xykk']!;
+    for (final (badge, episodes, display) in [
+      ('更新至19集', 19, '更新至19集'),
+      ('更新至第08集', 8, '更新至第08集'),
+      ('更新第02集', 2, '更新第02集'),
+      ('全03集', 3, '全03集'),
+      ('24集全', 24, '24集全'),
+      ('更新至30', 30, '共30集'),
+      ('全26', 26, '共26集'),
+    ]) {
+      final drama = verificationCardDrama(
+        config,
+        VerificationCard(
+          '範例作品',
+          'https://gitube.tv/title/123.html',
+          'https://cdn.example/p.jpg',
+          duration: badge,
+        ),
+      );
+      expect(drama.episodes, episodes, reason: badge);
+      expect(drama.displayBadge, display, reason: badge);
+    }
+    // No harvested count: never fabricate 共1集.
+    final unknown = verificationCardDrama(
+      config,
+      const VerificationCard(
+        '範例作品',
+        'https://gitube.tv/title/123.html',
+        'https://cdn.example/p.jpg',
+      ),
+    );
+    expect(unknown.episodes, 0);
+    expect(unknown.displayBadge, isNot(contains('共')));
+    final finished = verificationCardDrama(
+      config,
+      const VerificationCard(
+        '範例作品',
+        'https://gitube.tv/title/123.html',
+        'https://cdn.example/p.jpg',
+        duration: '已完結',
+      ),
+    );
+    expect(finished.episodes, 0);
+    expect(finished.displayBadge, '已完結');
   });
 
   test('hijack reload grace does not burn budget on landing polls', () {
