@@ -11268,6 +11268,20 @@ const _extractCardsJs = r"""
             }
           };
           if (isExternal) {
+            // huaduys covers sit on an external image host
+            // whose CORS blocks the in-page fetch; the weserv
+            // edge proxy (already used as poster fallback
+            // elsewhere) serves bytes with CORS, so the grid
+            // lands together instead of trickling (Chen
+            // 2026-12-31: huaduys第一次海報一張一張出現).
+            if (/(^|\.)huaduys\.(org|vip|com)$/i
+                .test(location.hostname)) {
+              for (const candidate of externalCovers) {
+                chainAdd('https://images.weserv.nl/?url=' +
+                  encodeURIComponent(
+                    candidate.replace(/^https?:\/\//i, '')));
+              }
+            }
             for (const candidate of externalCovers) {
               if (/\.avif(\?|#|$)/i.test(candidate)) {
                 chainAdd(candidate.replace(/\.avif(?=\?|#|$)/i, '.jpg'));
@@ -13556,7 +13570,8 @@ VerificationWebDetail? verificationGimyaiWebDetail(
       for (final raw in (rawRow['names'] as List? ?? const []))
         if (_gimyClean(raw).isNotEmpty) _gimyClean(raw),
     ];
-    if (key.startsWith('主演') || key.startsWith('演員') || key.startsWith('演员')) {
+    if (key.startsWith('主演') || key.startsWith('演員') || key.startsWith('演员') ||
+        key.startsWith('明星') || key.startsWith('卡司')) {
       // Anchored names first; a plain-text 主演 row （主演：甲、乙
       // with no actor links) is still the site cast — reading
       // only anchors left those details with no 主演陣容.
@@ -18113,6 +18128,15 @@ class _HumanVerificationCatalogViewState
     if (sparseHuaduys && data['challenge'] != true) {
       unawaited(_scrollCatalogForLazy());
     }
+    // A shell page whose grid never rendered (javrate first
+    // entry raw=0 for 60 polls, Chen 2026-12-31) may need a
+    // later scroll wake too, not only the first sparse polls.
+    if (data['challenge'] != true &&
+        items.isEmpty &&
+        _catalogEmptyPolls > 0 &&
+        _catalogEmptyPolls % 8 == 0) {
+      unawaited(_scrollCatalogForLazy());
+    }
     if (data['challenge'] != true && (items.isEmpty || sparseHuaduys)) {
       _catalogEmptyPolls++;
     } else {
@@ -18163,7 +18187,11 @@ class _HumanVerificationCatalogViewState
           sourceId: widget.sourceId,
           pending: verificationCapFetchPending(data),
           waits: _getavCapFetchWaits,
-          maxWaits: widget.sourceId == 'getav' ? 1 : 2,
+          // huaduys first entry: bytes landing after entry had
+          // no merge poll left, so posters trickled in one by
+          // one through the native path (Chen 2026-12-31).
+          // Wait boundedly for the in-page bytes instead.
+          maxWaits: widget.sourceId == 'getav' ? 1 : 10,
         )) {
       _getavCapFetchWaits++;
       setState(() => _status = '作品已載入，正在等待海報…');
@@ -18247,6 +18275,27 @@ class _HumanVerificationCatalogViewState
             )) {
           return;
         }
+        // Plain-empty shell (no challenge, no rendered works)
+        // never reloaded before failing: javrate first entry
+        // read raw=0 for 60 polls and failed formally while a
+        // fresh load renders the grid (Chen 2026-12-31).
+        // Bounded seed reloads first, formal fail only after.
+        if (_catalogChallengeReloads < 2) {
+          _catalogChallengeReloads++;
+          _catalogEmptyPolls = 0;
+          DiaryService.add(
+            '[VerifyCatalog] source=${widget.sourceId} '
+            'stage=empty-reload reloads=$_catalogChallengeReloads '
+            'renderedWorks=${(data['renderedWorks'] as num?)?.toInt() ?? 0}',
+          );
+          setState(() {
+            _showWebView = false;
+            _status = '正在載入目錄…';
+          });
+          await _stopLoading();
+          await _loadUrl(_activeSeedUrl);
+          return;
+        }
         // Bounded wait exhausted: formal error, no infinite
         // polling. Raw vs filtered counts in the log tell a
         // selector miss apart from an empty page.
@@ -18254,6 +18303,7 @@ class _HumanVerificationCatalogViewState
         DiaryService.add(
           '[VerifyCatalog] source=${widget.sourceId} entry-failed '
           'raw=${(data['items'] as List? ?? const []).length} '
+          'renderedWorks=${(data['renderedWorks'] as num?)?.toInt() ?? 0} '
           'polls=$_catalogEmptyPolls',
         );
         setState(() => _status = '讀不到作品列表：站方頁面已載入但沒有可辨識的作品，請切換分類或重新進入此站源重試');

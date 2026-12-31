@@ -461,6 +461,9 @@ void main() {
       VerificationCatalogEntry.wait,
     );
     expect(verificationExtractCardsScript, contains('renderedWorks'));
+    // huaduys external covers fetch via weserv in-page so the
+    // grid lands together instead of trickling one by one.
+    expect(verificationExtractCardsScript, contains('images.weserv.nl'));
   });
 
   test('huaduys detail hijack reloads bounded with mirror advance', () {

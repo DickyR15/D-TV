@@ -264,7 +264,9 @@ List<String> detailVisibleTags(List<String> tags) {
     final trimmed = tag.trim();
     return trimmed.startsWith('主演') ||
         trimmed.startsWith('演员') ||
-        trimmed.startsWith('演員');
+        trimmed.startsWith('演員') ||
+        trimmed.startsWith('明星') ||
+        trimmed.startsWith('卡司');
   }
 
   final castNames = siteActorsFromTags(tags).map((m) => m.name).toSet();
@@ -294,7 +296,7 @@ List<TmdbCastMember> siteActorsFromTags(List<String> tags) {
   for (final tag in tags) {
     final trimmed = tag.trim();
     String? rest;
-    for (final prefix in const ['主演', '演员', '演員']) {
+    for (final prefix in const ['主演', '演员', '演員', '明星', '卡司']) {
       if (trimmed.startsWith(prefix)) {
         rest = trimmed.substring(prefix.length).trim();
       }
