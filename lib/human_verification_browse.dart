@@ -895,6 +895,7 @@ VerificationCatalogEntry verificationCatalogEntryDecision({
   required bool challenge,
   required int itemCount,
   required int emptyPolls,
+  int renderedWorks = 0,
 }) {
   // A page that already renders readable works is loaded even
   // when a hidden Turnstile iframe keeps the challenge flag
@@ -903,6 +904,11 @@ VerificationCatalogEntry verificationCatalogEntryDecision({
   // arrive here as itemCount 0 from the caller, so a genuine
   // challenge with only junk cards still waits for the user.
   if (itemCount >= 3) return VerificationCatalogEntry.enter;
+  // Page already renders work links but extraction read none
+  // (javrate +1724: site catalog visible, stuck revealed):
+  // not a human challenge — stay masked and keep polling /
+  // bounded-reload instead of uncovering the site page.
+  if (renderedWorks >= 3) return VerificationCatalogEntry.wait;
   if (challenge) return VerificationCatalogEntry.challenge;
   if (itemCount > 0) return VerificationCatalogEntry.enter;
   if (emptyPolls >= verificationCatalogEmptyPollLimit) {
@@ -11332,6 +11338,11 @@ const _extractCardsJs = r"""
       posterDiag = {error: String((e && e.name) || 'error')};
     }
   }
+  const renderedWorks = new Set(
+    [...document.querySelectorAll(
+      'a[href*="/movie/detail/"], a[href*="/videos/"], ' +
+      'a[href*="/video/"], a[href*="/title/"]')]
+      .map(a => a.href.split('#')[0])).size;
   return JSON.stringify({
     // A rendered catalog with readable works is not a challenge
     // even when the page also embeds a turnstile widget (login/
@@ -11339,7 +11350,8 @@ const _extractCardsJs = r"""
     // fully loaded page (Chen 2026-12-21 screenshot).
     challenge: document.title.includes('Just a moment') ||
       (!!document.querySelector('#challenge-form') &&
-        cardsOut.length === 0),
+        cardsOut.length === 0 && renderedWorks < 3),
+    renderedWorks,
     url: location.href,
     title: document.title,
     // Merged unique works on GetAV/5lxtv (see dedupe above):
@@ -18108,6 +18120,7 @@ class _HumanVerificationCatalogViewState
       challenge: data['challenge'] == true,
       itemCount: sparseHuaduys ? 0 : items.length,
       emptyPolls: _catalogEmptyPolls,
+      renderedWorks: (data['renderedWorks'] as num?)?.toInt() ?? 0,
     )) {
       case VerificationCatalogEntry.challenge:
         // Only a real challenge uncovers the page; a homepage
@@ -18145,7 +18158,29 @@ class _HumanVerificationCatalogViewState
         });
         return;
       case VerificationCatalogEntry.wait:
-        setState(() => _status = '正在載入目錄…');
+        // Rendered-but-unread catalog: re-mask if a prior
+        // poll revealed the page, reload seed boundedly
+        // instead of sitting on the site page (javrate
+        // +1724 stuck exposed).
+        if (((data['renderedWorks'] as num?)?.toInt() ?? 0) >= 3) {
+          _catalogChallengeEmptyPolls++;
+        }
+        if (_catalogChallengeEmptyPolls >= 12 &&
+            _catalogChallengeReloads < 2) {
+          _catalogChallengeReloads++;
+          _catalogChallengeEmptyPolls = 0;
+          setState(() {
+            _showWebView = false;
+            _status = '正在載入目錄…';
+          });
+          await _stopLoading();
+          await _loadUrl(_activeSeedUrl);
+          return;
+        }
+        setState(() {
+          _showWebView = false;
+          _status = '正在載入目錄…';
+        });
         return;
       case VerificationCatalogEntry.failed:
         // A seed that loads but never yields works (blank/error

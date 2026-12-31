@@ -439,6 +439,18 @@ void main() {
       ),
       VerificationCatalogEntry.challenge,
     );
+    // Rendered work links but extraction read none: masked
+    // wait, never reveal site page (javrate +1724).
+    expect(
+      verificationCatalogEntryDecision(
+        challenge: true,
+        itemCount: 0,
+        emptyPolls: 0,
+        renderedWorks: 50,
+      ),
+      VerificationCatalogEntry.wait,
+    );
+    expect(verificationExtractCardsScript, contains('renderedWorks'));
   });
 
   test('huaduys detail hijack reloads bounded with mirror advance', () {
