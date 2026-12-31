@@ -1114,6 +1114,13 @@ class _DetailScreenState extends State<DetailScreen> {
                                       onActorTap: widget.onSearchActor == null
                                           ? null
                                           : _searchActor,
+                                      // TV remote: left on the first
+                                      // actor exits to 收藏 in the
+                                      // left column, mirroring the
+                                      // episode grid's exit route.
+                                      onExitLeft: television
+                                          ? () => _favoriteFocus.requestFocus()
+                                          : null,
                                     ),
                               _seriesSelector(drama),
                               if (_loading ||

@@ -1,5 +1,6 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:hgtv/tmdb_cast.dart';
@@ -139,14 +140,96 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.text('演員11'), findsNothing);
+    // Every member is built up front (a lazy list would leave
+    // off-screen actors without a focus node for the TV remote),
+    // so judge visibility by position, not existence.
+    expect(tester.getCenter(find.text('演員11')).dx, greaterThan(400));
     await tester.drag(
-      find.byType(ListView),
-      const Offset(-600, 0),
+      find.byType(SingleChildScrollView),
+      const Offset(-900, 0),
       kind: PointerDeviceKind.mouse,
     );
     await tester.pumpAndSettle();
-    expect(find.text('演員11'), findsOneWidget);
+    expect(tester.getCenter(find.text('演員11')).dx, lessThan(400));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('TV remote moves cast focus left/right across the row', (
+    tester,
+  ) async {
+    // Chen 2027-01-01: 主演陣容 Android TV 遙控器也可以左右選擇.
+    // Narrow surface so most of the 12 members start off-screen:
+    // focus must still walk to the last actor and scroll with it,
+    // then leave the row vertically both ways.
+    await tester.binding.setSurfaceSize(const Size(400, 420));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var exitedLeft = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextButton(
+                autofocus: true,
+                onPressed: () {},
+                child: const Text('上方'),
+              ),
+              TmdbCastRow(
+                cast: [
+                  for (var i = 0; i < 12; i++)
+                    TmdbCastMember(name: '演員$i', character: '角色$i'),
+                ],
+                onActorTap: (_) {},
+                onExitLeft: () => exitedLeft = true,
+              ),
+              TextButton(onPressed: () {}, child: const Text('下方')),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    String? focused() => FocusManager.instance.primaryFocus?.debugLabel;
+
+    // Down from above enters the row at the first actor.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(focused(), 'tmdb-cast-0');
+
+    // Left on the first actor exits the row.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(exitedLeft, isTrue);
+
+    // The exit callback only records here, so focus is still on
+    // the first actor; walk right to the last, off-screen actor.
+    exitedLeft = false;
+    expect(focused(), 'tmdb-cast-0');
+    for (var i = 1; i < 12; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(focused(), 'tmdb-cast-$i', reason: 'right to actor $i');
+    }
+    // The row scrolled so the last actor is on screen.
+    expect(tester.getCenter(find.text('演員11')).dx, lessThan(400));
+
+    // Right on the last actor stays put instead of jumping out.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(focused(), 'tmdb-cast-11');
+
+    // Left walks back, down leaves to the control below, and up
+    // returns into the row.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(focused(), 'tmdb-cast-10');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(focused(), isNot(startsWith('tmdb-cast-')));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(focused(), startsWith('tmdb-cast-'));
     expect(tester.takeException(), isNull);
   });
 

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'horizontal_drag_scroll.dart';
 import 'remote_widgets.dart';
@@ -109,11 +110,17 @@ class TmdbCastRow extends StatefulWidget {
     required this.cast,
     this.source = 'tmdb',
     this.onActorTap,
+    this.onExitLeft,
   });
 
   final List<TmdbCastMember> cast;
   final String source;
   final ValueChanged<String>? onActorTap;
+
+  /// TV: pressing left on the first cast member leaves the row
+  /// (detail page routes it to the 收藏 button in the left
+  /// column). Null lets default directional traversal decide.
+  final VoidCallback? onExitLeft;
 
   @override
   State<TmdbCastRow> createState() => _TmdbCastRowState();
@@ -122,10 +129,78 @@ class TmdbCastRow extends StatefulWidget {
 class _TmdbCastRowState extends State<TmdbCastRow> {
   final _controller = ScrollController();
 
+  /// One focus node per cast slot, grown on demand and kept for
+  /// the row's lifetime: the site-cast row is replaced by the
+  /// TMDB/Douban row in place, and reusing nodes by index keeps
+  /// a TV remote's place instead of dropping focus mid-navigation
+  /// (Chen 2027-01-01: 主演陣容 Android TV 遙控器也要左右選).
+  final _focusNodes = <FocusNode>[];
+
+  void _ensureFocusNodes(int count) {
+    while (_focusNodes.length < count) {
+      _focusNodes.add(FocusNode(debugLabel: 'tmdb-cast-${_focusNodes.length}'));
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _ensureFocusNodes(widget.cast.length);
+  }
+
+  @override
+  void didUpdateWidget(TmdbCastRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _ensureFocusNodes(widget.cast.length);
+  }
+
   @override
   void dispose() {
     _controller.dispose();
+    for (final node in _focusNodes) {
+      node.dispose();
+    }
     super.dispose();
+  }
+
+  /// Explicit left/right movement inside the row. Default
+  /// directional traversal alone cannot be trusted here: the
+  /// next member may sit outside the viewport, and geometry
+  /// could jump to the refresh button or the episode grid
+  /// instead of the neighbouring actor. Up/down stay with
+  /// default traversal so the row can be entered and left
+  /// vertically; left on the first member exits via
+  /// [TmdbCastRow.onExitLeft] (or default traversal), and
+  /// right on the last member stays put.
+  KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.arrowLeft &&
+        key != LogicalKeyboardKey.arrowRight) {
+      return KeyEventResult.ignored;
+    }
+    final current = _focusNodes.indexWhere(
+      (candidate) => candidate.hasPrimaryFocus,
+    );
+    if (current < 0 || current >= widget.cast.length) {
+      return KeyEventResult.ignored;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      if (current == 0) {
+        if (widget.onExitLeft == null) return KeyEventResult.ignored;
+        widget.onExitLeft!();
+        return KeyEventResult.handled;
+      }
+      _focusNodes[current - 1].requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (current >= widget.cast.length - 1) {
+      return KeyEventResult.handled;
+    }
+    _focusNodes[current + 1].requestFocus();
+    return KeyEventResult.handled;
   }
 
   @override
@@ -161,18 +236,39 @@ class _TmdbCastRowState extends State<TmdbCastRow> {
           SizedBox(
             height: 100,
             // Many cast members overflow the row: mouse drag and
-            // wheel scroll it sideways like the episode chips,
-            // touch swipe and TV focus already worked (Chen
-            // 2027-01-01: 主演陣容太多人要可以左右選).
-            child: HorizontalDragScroll(
-              controller: _controller,
-              child: ListView.separated(
+            // wheel scroll it sideways like the episode chips
+            // (Chen 2027-01-01: 主演陣容太多人要可以左右選), and
+            // a TV remote moves focus member to member with
+            // left/right (Chen 2027-01-01). Every member is built
+            // up front in a plain Row instead of a lazy ListView:
+            // an off-screen member that does not exist yet cannot
+            // receive remote focus, so traversal would stall or
+            // jump out of the row at the last visible actor.
+            // Cast rows are short (a dozen or so), so building
+            // them all costs nothing measurable.
+            child: Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: _handleKey,
+              child: HorizontalDragScroll(
                 controller: _controller,
-                scrollDirection: Axis.horizontal,
-                itemCount: cast.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 4),
-                itemBuilder: (context, index) =>
-                    _CastItem(member: cast[index], onActorTap: onActorTap),
+                child: SingleChildScrollView(
+                  controller: _controller,
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (var index = 0; index < cast.length; index++) ...[
+                        if (index > 0) const SizedBox(width: 4),
+                        _CastItem(
+                          member: cast[index],
+                          focusNode: _focusNodes[index],
+                          onActorTap: onActorTap,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -192,9 +288,10 @@ class _TmdbCastRowState extends State<TmdbCastRow> {
 }
 
 class _CastItem extends StatelessWidget {
-  const _CastItem({required this.member, this.onActorTap});
+  const _CastItem({required this.member, this.focusNode, this.onActorTap});
 
   final TmdbCastMember member;
+  final FocusNode? focusNode;
   final ValueChanged<String>? onActorTap;
 
   @override
@@ -204,6 +301,7 @@ class _CastItem extends StatelessWidget {
     final character = uiTraditional(member.character);
     return RemoteTarget(
       key: ValueKey('tmdb-cast-${member.name}'),
+      focusNode: focusNode,
       label: character.isEmpty ? name : '$name，飾 $character',
       radius: 16,
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
@@ -308,7 +406,10 @@ List<String> detailVisibleTags(
   final castNames = siteActorsFromTags(tags).map((m) => m.name).toSet();
   if (castNames.length < 2) {
     return castRowVisible
-        ? [for (final tag in tags) if (!isCastTag(tag)) tag]
+        ? [
+            for (final tag in tags)
+              if (!isCastTag(tag)) tag,
+          ]
         : tags;
   }
   return [
