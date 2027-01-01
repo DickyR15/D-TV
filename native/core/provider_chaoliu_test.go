@@ -129,7 +129,7 @@ func TestChaoliuHostRoleSeparation(t *testing.T) {
 			t.Fatalf("主站網域未辨識：%s", host)
 		}
 	}
-	for _, host := range []string{"mavrtracktor.com", "imgstream1.com", "video.streamfastpro.com"} {
+	for _, host := range []string{"mavrtracktor.com", "imgstream1.com", "fchost1.imgstream2.com", "video.streamfastpro.com"} {
 		if !isChaoliuHost(host) || isChaoliuSiteHost(host) {
 			t.Fatalf("播放器/CDN 網域角色錯誤：%s", host)
 		}
@@ -219,5 +219,11 @@ func TestChaoliuValidatorAcceptsPlayerEndpointMediaPayload(t *testing.T) {
 	}
 	if err := chaoliuValidator("https://mjv011.com/zh/chinese_content/19/sample.html", 200, body); err == nil {
 		t.Fatal("a player JSON payload must not pass as a catalogue/detail HTML page")
+	}
+}
+
+func TestChaoliuSiteLogoIsNotPoster(t *testing.T) {
+	if !providerCoverLooksLikePlaceholder("https://mjv011.com/images/1v.jpg") {
+		t.Fatal("chaoliu site logo must not bind as poster")
 	}
 }

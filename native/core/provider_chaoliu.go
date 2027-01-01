@@ -29,7 +29,7 @@ var chaoliuSites = []string{
 	"https://mjv013.com","https://mjv010.com","https://mjv003.com","https://mjv004.com","https://mjv005.com",
 	"https://mjv006.com","https://mjv007.com","https://mjv008.com","https://mjv014.com","https://mjv015.com",
 }
-var chaoliuMediaDomains = []string{"mavrtracktor.com","eemmhh01.com","imgstream1.com","ddaa4.com","streamfastpro.com"}
+var chaoliuMediaDomains = []string{"mavrtracktor.com","eemmhh01.com","imgstream1.com","imgstream2.com","ddaa4.com","streamfastpro.com"}
 var chaoliuCategories = []nativeCategory{
 	{ID:"chinese",Name:"中文字幕"},{ID:"censored",Name:"有碼 AV"},{ID:"uncensored",Name:"無碼 AV"},
 	{ID:"reducing-mosaic",Name:"無碼破解"},{ID:"amateurjav",Name:"素人 AV"},{ID:"dt",Name:"國產自拍"},

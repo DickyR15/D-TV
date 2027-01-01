@@ -15,14 +15,11 @@ import 'local_store.dart';
 import 'models.dart';
 import 'remote_widgets.dart';
 
-/// chaoliu posters are landscape DVD-cover scans: the left
-/// half is the back cover / studio logo and the right half
-/// is the front cover. A centre crop into the portrait card
-/// lands on the logo, so same-series works look like
-/// duplicated posters (Chen 2027-01-01); bias the crop to
-/// the front-cover half. Other sources keep centre.
+/// Covers crop centred. chaoliu's duplicated V posters were
+/// the site logo bound after its imgstream2 host was missing
+/// from the allowlist (Chen 2027-01-01), not a crop issue.
 Alignment coverAlignmentForSource(String source) =>
-    source == 'chaoliu' ? const Alignment(0.72, 0) : Alignment.center;
+    Alignment.center;
 
 Future<void> saveUserChange(
   BuildContext context,

@@ -64,7 +64,8 @@ func providerCoverLooksLikePlaceholder(raw string) bool {
 	switch base {
 	case "default.jpg", "default.jpeg", "default.png", "default.webp", "default.gif",
 		"blank.gif", "blank.jpg", "blank.png", "blank.webp",
-		"pixel.gif", "1x1.gif", "1x1.png", "no.jpg", "no.png":
+		"pixel.gif", "1x1.gif", "1x1.png", "no.jpg", "no.png",
+		"1v.jpg", "1v.png": // chaoliu site logo (Chen 2027-01-01)
 		return true
 	default:
 		return false
