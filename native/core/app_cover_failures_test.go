@@ -13,7 +13,7 @@ func TestNativeCoverFailureCooldownClassifiesHTTPStatus(t *testing.T) {
 		want   time.Duration
 	}{
 		{404, 30 * time.Minute}, {410, 30 * time.Minute},
-		{403, 5 * time.Minute}, {429, 2 * time.Minute}, {503, 90 * time.Second},
+		{403, 5 * time.Minute}, {429, 2 * time.Minute}, {503, nativeCoverBusyCooldown},
 	}
 	for _, test := range tests {
 		got := nativeCoverFailureCooldown(&nativeCoverHTTPStatusError{StatusCode: test.status})
@@ -21,7 +21,7 @@ func TestNativeCoverFailureCooldownClassifiesHTTPStatus(t *testing.T) {
 			t.Errorf("HTTP %d cooldown = %s, want %s", test.status, got, test.want)
 		}
 	}
-	if got := nativeCoverFailureCooldown(errors.New("timeout")); got != 90*time.Second {
+	if got := nativeCoverFailureCooldown(errors.New("timeout")); got != nativeCoverBusyCooldown {
 		t.Fatalf("network failure cooldown = %s, want 90s", got)
 	}
 }
@@ -106,8 +106,8 @@ func TestNativeCoverNodeCooldownClassifiesOnlyTransientHostFailures(t *testing.T
 		{name: "not found is URL-specific", err: &nativeCoverHTTPStatusError{StatusCode: 404}, want: 0},
 		{name: "forbidden is referer-specific", err: &nativeCoverHTTPStatusError{StatusCode: 403}, want: 0},
 		{name: "rate limited", err: &nativeCoverHTTPStatusError{StatusCode: 429}, want: 2 * time.Minute},
-		{name: "server unavailable", err: &nativeCoverHTTPStatusError{StatusCode: 503}, want: 90 * time.Second},
-		{name: "request timeout", err: context.DeadlineExceeded, want: 90 * time.Second},
+		{name: "server unavailable", err: &nativeCoverHTTPStatusError{StatusCode: 503}, want: nativeCoverBusyCooldown},
+		{name: "request timeout", err: context.DeadlineExceeded, want: nativeCoverBusyCooldown},
 		{name: "invalid image is not a host outage", err: errors.New("站源未返回有效海報"), want: 0},
 	}
 	for _, test := range tests {

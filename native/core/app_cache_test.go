@@ -108,9 +108,10 @@ func TestNativeCoverFormatsFailuresAndOfflineFallback(t *testing.T) {
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch calls.Add(1) {
-		case 1:
+		case 1, 2, 3:
+			// Primary + busy-host variants all get the notice page.
 			w.Write([]byte("<html>verification required</html>"))
-		case 2:
+		case 4:
 			w.Write(plain)
 		default:
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -139,17 +140,17 @@ func TestNativeCoverFormatsFailuresAndOfflineFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := time.Now()
-	if cached, err := restarted.covers.load(context.Background(), drama, false); err != nil || cached != path || calls.Load() != 2 {
+	if cached, err := restarted.covers.load(context.Background(), drama, false); err != nil || cached != path || calls.Load() != 4 {
 		t.Fatal("expired image was not returned immediately while refreshing", err, cached, calls.Load())
 	}
 	if elapsed := time.Since(started); elapsed > 200*time.Millisecond {
 		t.Fatalf("expired image waited %v for a background refresh", elapsed)
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for calls.Load() < 3 && time.Now().Before(deadline) {
+	for calls.Load() < 7 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if calls.Load() != 3 {
+	if calls.Load() != 7 {
 		t.Fatalf("background refresh did not reach the failing upstream, calls=%d", calls.Load())
 	}
 	if _, err := restarted.covers.load(context.Background(), drama, true); err == nil {

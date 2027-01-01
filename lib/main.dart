@@ -643,7 +643,11 @@ class DuanjuApp extends StatelessWidget {
               formFactor: formFactor,
               version: version,
               child: Theme(
-                data: tv ? televisionTheme(theme) : theme,
+                data: tv
+                    ? televisionTheme(theme)
+                    : formFactor == FormFactor.pad
+                    ? padTheme(theme)
+                    : theme,
                 child: Actions(
                   actions: {
                     ToggleDesktopFullscreenIntent:

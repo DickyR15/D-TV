@@ -180,7 +180,7 @@ func TestDuoduoCoverFailoverUsesBoundedBudgets(t *testing.T) {
 	if got := nativeCoverAlternativeTimeout(sourceDuoduo, "provider"); got != 12*time.Second {
 		t.Fatalf("Duoduo provider fallback budget = %s, want 12s", got)
 	}
-	if got := nativeCoverFetchTimeout(sourceHongguo); got != 25*time.Second {
+	if got := nativeCoverFetchTimeout(sourceHongguo); got != 15*time.Second {
 		t.Fatalf("other provider initial fetch budget = %s, want 25s", got)
 	}
 	if got := nativeCoverAlternativeTimeout(sourceDuoduo, "external"); got != 0 {

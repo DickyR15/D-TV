@@ -104,9 +104,9 @@ class HumanVerificationConfig {
       }
       return searchUrlTemplate.replaceAll('{q}', encoded);
     }
-    return Uri.parse(url)
-        .replace(queryParameters: {'s': query.trim()})
-        .toString();
+    return Uri.parse(
+      url,
+    ).replace(queryParameters: {'s': query.trim()}).toString();
   }
 
   /// Detail page for [id]; an already-absolute address on the source
@@ -273,6 +273,56 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     // series/<code> and video/<code> ids rebuild verbatim
     // through detailUrl's path rule.
     detailUrlTemplate: 'https://huangguo.video/series/{id}',
+  ),
+  // 劇兔 (Chen 2026-12-30: rename 小鴨看看 to 劇兔, catalog
+  // still empty): xykk.tv now 302-redirects to gitube.tv, a
+  // different site （劇兔） behind Cloudflare — not the old
+  // 小鴨看看 MacCMS paths, so the native preset catalog can
+  // never parse it. It joins the WebView path like ppnix:
+  // selecting 劇兔 verifies in place and the catalog
+  // auto-loads; id stays 'xykk' so favorites/order survive.
+  // Chips are the site nav in Chen's 2026-12-30 screenshot
+  // order （電視劇/短劇/電影/動漫/綜藝/陸劇/韓劇/美劇/日劇/台劇/
+  // 港劇/海外劇/紀錄片/AI短劇） after 全部 (the homepage
+  // listing). Type ids: 電視劇2/陸劇13/台劇14/日劇15/韓劇20/
+  // 港劇21 from search-index evidence; the rest follow the
+  // same MacCMS type scheme and the in-WebView nav harvest
+  // (verificationSiteCategories xykk allowlist) overrides
+  // any seed the site spells differently. 類型/地區/年份/排序
+  // subcategories live in 排序與篩選
+  // (verificationGitubeFilterGroups), never as chips. Search/detail shapes
+  // (/search/{q}----------.html, /title/{id}.html (verified live),
+  // /watch/{id}-{line}-{ep}.html) are MacCMS-standard plus
+  // an indexed /watch/ link; device-pending.
+  'xykk': HumanVerificationConfig(
+    sourceId: 'xykk',
+    name: '劇兔',
+    url: 'https://gitube.tv/',
+    hosts: ['gitube.tv'],
+    categories: [
+      HumanVerificationCategory('全部', 'https://gitube.tv/'),
+      HumanVerificationCategory('電視劇', 'https://gitube.tv/browse/2.html'),
+      HumanVerificationCategory('短劇', 'https://gitube.tv/browse/34.html'),
+      // AI短劇 is a main category beside 短劇 (Chen 2026-12-30),
+      // not only a 短劇 filter option.
+      // gitube type id is 32 (Chen 2027-01-01 supplied
+      // /browse/32.html; 38 is gimyai's AI短劇 id and read
+      // no works here).
+      HumanVerificationCategory('AI短劇', 'https://gitube.tv/browse/32.html'),
+      HumanVerificationCategory('電影', 'https://gitube.tv/browse/1.html'),
+      HumanVerificationCategory('動漫', 'https://gitube.tv/browse/4.html'),
+      HumanVerificationCategory('綜藝', 'https://gitube.tv/browse/29.html'),
+      HumanVerificationCategory('陸劇', 'https://gitube.tv/browse/13.html'),
+      HumanVerificationCategory('韓劇', 'https://gitube.tv/browse/20.html'),
+      HumanVerificationCategory('美劇', 'https://gitube.tv/browse/16.html'),
+      HumanVerificationCategory('日劇', 'https://gitube.tv/browse/15.html'),
+      HumanVerificationCategory('台劇', 'https://gitube.tv/browse/14.html'),
+      HumanVerificationCategory('港劇', 'https://gitube.tv/browse/21.html'),
+      HumanVerificationCategory('海外劇', 'https://gitube.tv/browse/31.html'),
+      HumanVerificationCategory('紀錄片', 'https://gitube.tv/browse/22.html'),
+    ],
+    searchUrlTemplate: 'https://gitube.tv/search/{q}----------.html',
+    detailUrlTemplate: 'https://gitube.tv/title/{id}.html',
   ),
   'jable': HumanVerificationConfig(
     sourceId: 'jable',
@@ -499,9 +549,7 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     // eight groups （衣著…雜項） are text headings on the
     // site, never chips — their 111 subcategories live in
     // 排序與篩選 (seed panel + harvest slugs).
-    categories: [
-      HumanVerificationCategory('最新上傳', 'https://xojav.tv/'),
-    ],
+    categories: [HumanVerificationCategory('最新上傳', 'https://xojav.tv/')],
     searchUrlTemplate: 'https://xojav.tv/search?q={q}',
     detailUrlTemplate: 'https://xojav.tv/video/{id}',
   ),
@@ -529,8 +577,7 @@ Future<bool> humanVerificationPending(String sourceId) async {
   try {
     final verifiedAt = await HumanVerificationStore.readVerifiedAt(sourceId);
     if (verifiedAt != null &&
-        DateTime.now().difference(verifiedAt) <=
-            const Duration(minutes: 30)) {
+        DateTime.now().difference(verifiedAt) <= const Duration(minutes: 30)) {
       return false;
     }
     final session = await HumanVerificationStore.read(sourceId);
@@ -615,34 +662,43 @@ const humanVerificationUserAgent =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
     '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-/// Sources Chen reported stuck at the security verification on
-/// iOS (2026-12-23: javrate/xo 安全驗證跳不過去， Windows
-/// flow normal). Only these change on iOS; Jable and every
-/// other source keep their exact previous WebView identity.
-const verificationIosChallengeSources = {'javrate', 'xo'};
+/// Sources Chen reported stuck at the security verification
+/// outside Windows (2026-12-23 iOS: javrate/xo 安全驗證跳不
+/// 過去；2027-01-01 Android TV: 打勾後驗證失敗、目錄讀不到
+/// 作品，Windows flow normal both times). Only these change;
+/// Jable and every other source keep their exact previous
+/// WebView identity on every platform.
+const verificationNativeIdentitySources = {'javrate', 'xo'};
+
+/// Back-compat name for the same set.
+const verificationIosChallengeSources = verificationNativeIdentitySources;
 
 /// User-Agent for the verification WebView; null means the
-/// platform default (WKWebView's own iPhone Safari identity).
+/// platform default (the system WebView's own identity).
 ///
-/// On Windows (WebView2/Chromium) and Android (Chromium
-/// WebView) the desktop-Chrome string above is coherent with
-/// the engine, and that flow is device-verified. On iOS the
-/// same string claims Windows Chrome while every other signal
-/// (WebKit build, navigator.platform, touch, TLS fingerprint)
-/// says iPhone — Cloudflare cross-checks the UA against those
-/// signals and its guidance for embedded WebViews is a
-/// consistent UA, ideally the default WebView one; the
-/// mismatch is exactly what makes an interactive challenge
-/// loop instead of completing. So the reported sources
-/// present WKWebView's native identity on iOS, consistently
-/// for the whole session (catalog, detail and playback
-/// resolve share the one controller, and the stream/session
-/// identity is harvested from navigator.userAgent).
+/// On Windows the desktop-Chrome string above is coherent:
+/// WebView2 is Chromium on Windows, and that flow is
+/// device-verified. On iOS and Android the same string claims
+/// Windows Chrome while every other signal (engine build,
+/// navigator.platform, touch, screen, TLS fingerprint) says
+/// iPhone / Android TV — Cloudflare cross-checks the UA
+/// against those signals and its guidance for embedded
+/// WebViews is a consistent UA, ideally the default WebView
+/// one; the mismatch is exactly what makes an interactive
+/// challenge fail/loop instead of completing. Presenting the
+/// WebView's native identity is the opposite of simulating
+/// Windows: no spoofed UA, the user still ticks the box
+/// personally, and the site still decides. Consistent for
+/// the whole session (catalog, detail and playback resolve
+/// share the one controller, and the stream/session identity
+/// is harvested from navigator.userAgent).
 String? verificationWebViewUserAgent({
   required String sourceId,
   required bool isIOS,
+  bool isAndroid = false,
 }) {
-  if (isIOS && verificationIosChallengeSources.contains(sourceId)) {
+  if ((isIOS || isAndroid) &&
+      verificationNativeIdentitySources.contains(sourceId)) {
     return null;
   }
   return humanVerificationUserAgent;
@@ -709,10 +765,7 @@ class HumanVerificationStore {
     }
   }
 
-  static Future<void> save(
-    HumanVerificationSession session,
-    String sourceId,
-  ) =>
+  static Future<void> save(HumanVerificationSession session, String sourceId) =>
       _storage.write(key: _key(sourceId), value: jsonEncode(session.toJson()));
 
   static Future<void> clear(String sourceId) =>

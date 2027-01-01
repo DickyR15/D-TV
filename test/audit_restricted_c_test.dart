@@ -918,7 +918,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('絲襪'), findsNothing);
-      expect(find.textContaining('篩選：絲襪'), findsOneWidget);
+      // +1737 selected-filter labels: the catalog row and the
+      // panel summary both name the pick.
+      expect(find.textContaining('篩選：絲襪'), findsWidgets);
       chip = tester.widget<ChoiceChip>(
         find.byKey(const ValueKey('category-中文字幕')),
       );

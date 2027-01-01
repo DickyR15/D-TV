@@ -69,6 +69,45 @@ ThemeData televisionTheme(ThemeData theme) {
   );
 }
 
+/// Touch-first theme for pad / car head units (Chen 2026-12-31: 車機
+/// 手指不好點). Main touch targets are at least 52dp; chips and list
+/// rows grow their hit area, not only their text. Phone density and
+/// TV remote focus (televisionTheme) are untouched.
+ThemeData padTheme(ThemeData theme) {
+  const button = ButtonStyle(
+    minimumSize: WidgetStatePropertyAll(Size(52, 52)),
+    padding: WidgetStatePropertyAll(
+      EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+    ),
+    textStyle: WidgetStatePropertyAll(TextStyle(fontSize: 16)),
+  );
+  return theme.copyWith(
+    visualDensity: const VisualDensity(horizontal: 0, vertical: 1),
+    iconButtonTheme: const IconButtonThemeData(
+      style: ButtonStyle(
+        minimumSize: WidgetStatePropertyAll(Size(52, 52)),
+        padding: WidgetStatePropertyAll(EdgeInsets.all(14)),
+      ),
+    ),
+    filledButtonTheme: const FilledButtonThemeData(style: button),
+    outlinedButtonTheme: const OutlinedButtonThemeData(style: button),
+    textButtonTheme: const TextButtonThemeData(style: button),
+    chipTheme: theme.chipTheme.copyWith(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      labelStyle: const TextStyle(fontSize: 15.5),
+    ),
+    listTileTheme: const ListTileThemeData(
+      minTileHeight: 68,
+      contentPadding: EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+      titleTextStyle: TextStyle(fontSize: 16.5),
+      subtitleTextStyle: TextStyle(fontSize: 14),
+    ),
+    popupMenuTheme: theme.popupMenuTheme.copyWith(
+      textStyle: const TextStyle(fontSize: 16),
+    ),
+  );
+}
+
 class AppDevice {
   const AppDevice({
     this.television = false,
@@ -265,6 +304,23 @@ int desktopPosterColumnsForWidth(double width) {
   return ((width + 18) / 214).floor().clamp(2, 16).toInt();
 }
 
+/// The one poster-column rule for every source catalog (Chen
+/// 2027-01-01: 所有片源一排 5 部 on his Android TV; verification
+/// sources previously used a denser TV formula and showed 6).
+/// [width] is the catalog area width before grid padding (the
+/// home catalog basis; padded grid widths must pass the full
+/// area as columnWidth or they lose a column at threshold
+/// widths). TV: 5 columns at
+/// >=620, 3 at >=420, else 2. Phone stays 3; pad/window scale
+/// with width. No source may override this.
+int posterColumnsForWidth(FormFactor formFactor, double width) =>
+    switch (formFactor) {
+      FormFactor.phone => 3,
+      FormFactor.pad => (width / 180).floor().clamp(4, 9).toInt(),
+      FormFactor.window => desktopPosterColumnsForWidth(width),
+      FormFactor.television => width >= 620 ? 5 : width >= 420 ? 3 : 2,
+    };
+
 class AppLayout extends InheritedWidget {
   const AppLayout({
     super.key,
@@ -373,6 +429,30 @@ class AppLayout extends InheritedWidget {
   static bool isWide(BuildContext context) =>
       formFactorOf(context) == FormFactor.pad ||
       formFactorOf(context) == FormFactor.window;
+
+  /// Side navigation width. Pad/car screens scale with the logical
+  /// width so labels (紅果熱播榜…) never truncate; TV and desktop
+  /// window keep their established fixed rails.
+  static double sideNavigationWidth(double width, FormFactor formFactor) =>
+      switch (formFactor) {
+        FormFactor.television => 176,
+        FormFactor.pad => (width * 0.19).clamp(208.0, 264.0).toDouble(),
+        // Windows/macOS share this rail: narrow windows stay compact,
+        // wide windows widen so labels never truncate.
+        FormFactor.window => (width * 0.16).clamp(168.0, 240.0).toDouble(),
+        _ => 168,
+      };
+
+  /// Content column cap for 設定與備份 and its sub-pages. Pad/car,
+  /// TV and window screens use most of the width instead of a
+  /// phone-width column; phone keeps 720. Chen 2027-01-01: TV
+  /// settings layout matches tablet.
+  static double contentMaxWidth(double width, FormFactor formFactor) =>
+      formFactor == FormFactor.pad ||
+          formFactor == FormFactor.window ||
+          formFactor == FormFactor.television
+      ? (width * 0.94).clamp(720.0, 1120.0).toDouble()
+      : 720;
 
   static String displayModeLabel(
     String mode, {

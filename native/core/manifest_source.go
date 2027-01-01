@@ -29,8 +29,8 @@ const (
 	sourceXYKK     = "xykk"
 	sourceNunuyy   = "nunuyy"
 	fourkvmBaseURL = "https://www.4kvm.net"
-	kkysBaseURL    = "https://www.kkys20.com"
-	xykkBaseURL    = "https://xykk.tv"
+	kkysBaseURL    = "https://www.kkys25.com"
+	xykkBaseURL    = "https://gitube.tv"
 	nunuyyBaseURL  = "https://nnyy.in"
 	// guipian retired 2026-12-17: site serves empty shell pages.
 	guipianBaseURL = "https://guipianwu.com"
@@ -61,7 +61,7 @@ func manifestSourceName(source string) string {
 	case sourceKKYS:
 		return "可可影視"
 	case sourceXYKK:
-		return "小鴨看看"
+		return "劇兔"
 	case sourceNunuyy:
 		return "努努影院"
 	}
@@ -75,12 +75,13 @@ func manifestSiteHost(source, host string) bool {
 		return host == "4kvm.net" || host == "www.4kvm.net"
 	case sourceKKYS:
 		switch host {
-		case "kkys20.com", "www.kkys20.com", "kkys24.com", "www.kkys24.com",
+		case "kkys01.com", "www.kkys01.com", "kkys20.com", "www.kkys20.com", "kkys24.com", "www.kkys24.com",
 			"kkys25.com", "www.kkys25.com", "kkys26.com", "www.kkys26.com":
 			return true
 		}
 	case sourceXYKK:
-		return host == "xykk.tv" || host == "www.xykk.tv"
+		return host == "gitube.tv" || host == "www.gitube.tv" ||
+			host == "xykk.tv" || host == "www.xykk.tv"
 	case sourceNunuyy:
 		return host == "nnyy.in" || host == "www.nnyy.in"
 	}
@@ -143,7 +144,20 @@ func (d *Downloader) invokeManifestPreset(ctx context.Context, source, method st
 	}
 	reply, err := invokePureCoreModuleWithTransport(ctx, root, source, method, args, transport)
 	if err != nil {
-		return nil, formalManifestError(source, err)
+		formal := formalManifestError(source, err)
+		// Catalog/detail failures must land in the diagnostic log
+		// (source + method + formal error only, never URLs): a
+		// blank-catalog report whose log held no catalog line
+		// left the cause unprovable (小鴨看看 domain move,
+		// Chen 2026-12-30).
+		if d != nil {
+			d.recordDiagnostic(diagnosticEvent{
+				Level: "warn", Event: "catalog.manifest_error",
+				Source:  source,
+				Message: "method=" + method + " error=" + formal.Error(),
+			})
+		}
+		return nil, formal
 	}
 	return reply, nil
 }
@@ -362,7 +376,7 @@ var nunuyyCountCache sync.Map // sourceID -> nunuyyCountEntry
 
 const (
 	nunuyyCountCacheTTL   = 6 * time.Hour
-	nunuyyEnrichWorkers   = 8
+	nunuyyEnrichWorkers   = 3
 	nunuyyEnrichItemLimit = 12 * time.Second
 )
 
@@ -456,6 +470,16 @@ func (d *Downloader) enrichNunuyyCatalogCounts(ctx context.Context, items []Dram
 				sourceID := items[index].SourceID
 				itemCtx, cancel := context.WithTimeout(workCtx, nunuyyEnrichItemLimit)
 				detail, chapters, err := d.fetchManifestDetail(itemCtx, sourceNunuyy, sourceID)
+				if err != nil && strings.Contains(err.Error(), "HTTP 429") {
+					// Rate-limited detail burst (Chen log
+					// 2026-12-30): one delayed retry instead of
+					// marking the count failed for the page.
+					select {
+					case <-time.After(2 * time.Second):
+					case <-workCtx.Done():
+					}
+					detail, chapters, err = d.fetchManifestDetail(itemCtx, sourceNunuyy, sourceID)
+				}
 				cancel()
 				catalogCountInFlight.Delete(catalogCountKey(sourceNunuyy, sourceID))
 				if err != nil || len(chapters) == 0 {
@@ -563,7 +587,7 @@ func (d *Downloader) fetchManifestCatalogRaw(ctx context.Context, source string,
 		err     error
 	}
 	results := make([]result, len(preset.Categories))
-	slots := make(chan struct{}, 3)
+	slots := make(chan struct{}, 5)
 	var group sync.WaitGroup
 	for index, entry := range preset.Categories {
 		group.Add(1)

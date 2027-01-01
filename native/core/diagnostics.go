@@ -46,6 +46,11 @@ type diagnosticLog struct {
 	path        string
 	limit       int64
 	warningOnce sync.Once
+	// Identical warn lines inside a short window collapse to
+	// one: parallel background detail backfills failing the
+	// same way wrote the same manifest_error three times in
+	// one instant (Chen log 2027-01-01, nunuyy deadline x3).
+	lastWarn map[string]time.Time
 }
 
 func newDiagnosticLog(directory string) *diagnosticLog {
@@ -57,13 +62,34 @@ func (log *diagnosticLog) write(event diagnosticEvent) error {
 	if event.Level == "" {
 		event.Level = "error"
 	}
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	if event.Level == "warn" {
+		key := event.Event + "\x00" + event.Source + "\x00" +
+			event.DramaID + "\x00" + event.Message
+		if last, ok := log.lastWarn[key]; ok &&
+			event.Time.Sub(last) < 5*time.Second {
+			return nil
+		}
+		if log.lastWarn == nil {
+			log.lastWarn = map[string]time.Time{}
+		}
+		// Bound the map: entries older than the window are
+		// dead weight once the map grows past a page of keys.
+		if len(log.lastWarn) > 512 {
+			for k, at := range log.lastWarn {
+				if event.Time.Sub(at) >= 5*time.Second {
+					delete(log.lastWarn, k)
+				}
+			}
+		}
+		log.lastWarn[key] = event.Time
+	}
 	data, err := json.Marshal(event)
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	log.mu.Lock()
-	defer log.mu.Unlock()
 	if int64(len(data)) > log.limit {
 		return errors.New("单条诊断日志过大")
 	}

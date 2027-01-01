@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/material.dart';
+
 import 'package:hgtv/diary_service.dart';
 import 'package:hgtv/playback_diagnostics.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -224,6 +226,42 @@ void main() {
     );
   });
 
+  test('log color follows level, warn failed/error names stay yellow', () {
+    // Chen 2027-01-01: warn cover_failed / manifest_error
+    // painted red by substring and read as hard failures.
+    expect(
+      DiaryService.entryColor(
+        '{"level":"warn","event":"cover_failed","message":"HTTP 404"}',
+      ),
+      const Color(0xFFFCC419),
+    );
+    expect(
+      DiaryService.entryColor(
+        '{"level":"warn","event":"catalog.manifest_error",'
+        '"message":"error=context deadline exceeded"}',
+      ),
+      const Color(0xFFFCC419),
+    );
+    expect(
+      DiaryService.entryColor(
+        '{"level":"error","event":"playback.failed","message":"x"}',
+      ),
+      const Color(0xFFFF6B6B),
+    );
+    // Expected guard/ad rejection stays neutral.
+    expect(
+      DiaryService.entryColor(
+        '[VerifyResolve] guard-block blocked stage=idle',
+      ),
+      Colors.white70,
+    );
+    // Level-less genuine failure still red.
+    expect(
+      DiaryService.entryColor('[VerifyCatalog] poster error=ReferenceError'),
+      const Color(0xFFFF6B6B),
+    );
+  });
+
   test('fatal MPV demuxer failures trigger fast route recovery', () {
     for (final sample in [
       (
@@ -377,7 +415,9 @@ void main() {
       expect(DiaryService.fullText, contains('stream.local_response'));
       expect(DiaryService.fullText, contains('playback.route_probe'));
       expect(DiaryService.fullText, contains('playback.route_refresh'));
-      expect(DiaryService.fullText, isNot(contains('catalog.other')));
+      // Catalog/cover stage events are retained in their own bucket
+      // so poster/catalog failures are diagnosable from the export.
+      expect(DiaryService.fullText, contains('catalog.other'));
       expect(DiaryService.fullText, isNot(contains('stream.incomplete')));
       expect(DiaryService.entries.last, contains('stream.local_response'));
     },

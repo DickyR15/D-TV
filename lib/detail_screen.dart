@@ -137,7 +137,13 @@ class _DetailScreenState extends State<DetailScreen> {
   /// load seasons in the background after the detail is shown;
   /// official season relations （紅果 etc.) stay concurrent.
   bool _seasonsAfterDetail(String source) =>
-      source == 'ppnix' || source == 'gimyai' || source == 'maple';
+      source == 'ppnix' ||
+      source == 'gimyai' ||
+      source == 'maple' ||
+      // 劇兔： seasons classify from the WebView detail's own
+      // rail candidates; a parallel native season search only
+      // competes with the detail load (Chen 2026-12-30).
+      source == 'xykk';
 
   /// Whether a season-lookup failure is worth showing. A movie or
   /// single-episode work without a season marker has no seasons to
@@ -325,6 +331,14 @@ class _DetailScreenState extends State<DetailScreen> {
     try {
       DramaDetail detail;
       try {
+        if (verificationDetailSkipsNative(requestedDrama.source)) {
+          // 劇兔： native detail speaks the old /album/ shape
+          // gitube.tv does not serve; trying it first burned
+          // the multi-domain budget before the WebView parse
+          // started (Chen 2026-12-30: detail slow, sometimes
+          // enters). Go straight to the verified session.
+          throw StateError('劇兔詳情改走瀏覽器驗證載入');
+        }
         detail = await widget.repository.detail(requestedDrama);
       } catch (error) {
         // gimyai #2986: the native detail
@@ -367,7 +381,12 @@ class _DetailScreenState extends State<DetailScreen> {
           !verificationGimyaiTitleMatches(
             requestedDrama.title,
             detail.drama.title,
-          )) {
+          ) &&
+          (requestedDrama.originalTitle.isEmpty ||
+              !verificationGimyaiTitleMatches(
+                requestedDrama.originalTitle,
+                detail.drama.title,
+              ))) {
         throw StateError('作品身分不一致，請重新整理目錄後重試');
       }
       final currentDrama = widget.repository.catalogUpdates.current(
@@ -609,11 +628,22 @@ class _DetailScreenState extends State<DetailScreen> {
           // their season lookup off before it answers and the chips
           // never appear. They get a longer background budget; the
           // detail page itself is already shown.
-          final seasons = await widget.repository
-              .seasons(drama)
-              .timeout(
-                Duration(seconds: _seasonsAfterDetail(drama.source) ? 60 : 25),
-              );
+          // 劇兔： the WebView detail already harvested season
+          // candidates from its own rail; the native season
+          // search hits the same Cloudflare wall and only
+          // delays the chips (Chen 2026-12-30).
+          final webFirst = drama.source == 'xykk'
+              ? verificationGimyaiWebSeasons(drama, _webSeasonCandidates)
+              : const <DramaSeason>[];
+          final seasons = webFirst.isNotEmpty
+              ? webFirst
+              : await widget.repository
+                    .seasons(drama)
+                    .timeout(
+                      Duration(
+                        seconds: _seasonsAfterDetail(drama.source) ? 60 : 25,
+                      ),
+                    );
           if (!_seasonLoadCurrent(drama, generation)) return;
           final webSeasons = verificationGimyaiWebSeasons(
             drama,
@@ -777,10 +807,12 @@ class _DetailScreenState extends State<DetailScreen> {
       // 選播放線路，失敗自動切下一線，全部失敗才正式錯誤） — the
       // WebView resolve tries them in order, never a picker.
       var playFallbackUrls = const <String>[];
-      if (detail.drama.source == 'gimyai') {
+      if (detail.drama.source == 'gimyai' || detail.drama.source == 'xykk') {
         final pageUrl = '${episodes[index].raw['pageUrl'] ?? ''}';
         if (pageUrl.startsWith('https://gimyai.tw/play/') ||
-            pageUrl.startsWith('https://gimyai.tw/detail/')) {
+            pageUrl.startsWith('https://gimyai.tw/detail/') ||
+            pageUrl.startsWith('https://gitube.tv/watch/') ||
+            pageUrl.startsWith('https://gitube.tv/title/')) {
           detailUrl = pageUrl;
         }
         playFallbackUrls = verificationGimyaiPlayLineUrls(
@@ -1017,7 +1049,11 @@ class _DetailScreenState extends State<DetailScreen> {
           bottom: false,
           child: Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1200),
+              // Maximized desktop/TV windows must use the width
+              // (Chen 2026-12-31: detail sat in the centre only);
+              // the cap only stops ultrawide stretch. Episode and
+              // cast columns already adapt to the wider pane.
+              constraints: const BoxConstraints(maxWidth: 1800),
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   if (!allowed) {
@@ -1078,6 +1114,13 @@ class _DetailScreenState extends State<DetailScreen> {
                                       onActorTap: widget.onSearchActor == null
                                           ? null
                                           : _searchActor,
+                                      // TV remote: left on the first
+                                      // actor exits to 收藏 in the
+                                      // left column, mirroring the
+                                      // episode grid's exit route.
+                                      onExitLeft: television
+                                          ? () => _favoriteFocus.requestFocus()
+                                          : null,
                                     ),
                               _seriesSelector(drama),
                               if (_loading ||
@@ -1616,6 +1659,12 @@ class _DetailScreenState extends State<DetailScreen> {
     const noOnlineWarning = '目前沒有線上播放來源';
     final visibleTags = detailVisibleTags(
       drama.tags.where((tag) => !tag.contains(noOnlineWarning)).toList(),
+      // Film sources only: hide the left 主演 string solely when
+      // the 主演陣容 row is really on screen; while it loads or
+      // when no cast exists anywhere, keep the tag (Chen
+      // 2026-12-31).
+      castRowVisible:
+          tmdbCastEligibleSource(drama.source) && _cast.isNotEmpty,
     );
     final visibleDescription = drama.description
         .split('\n')

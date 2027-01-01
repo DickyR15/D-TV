@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hgtv/app_build.dart';
+import 'package:hgtv/app_layout.dart';
 import 'package:hgtv/catalog_browser.dart';
 import 'package:hgtv/detail_screen.dart';
 import 'package:hgtv/human_verification_browse.dart';
 import 'package:hgtv/models.dart';
 import 'package:hgtv/human_verification.dart';
+import 'package:hgtv/remote_widgets.dart';
 import 'package:hgtv/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -2357,6 +2358,77 @@ void main() {
       // open, so the tap-through only runs there.
     }, skip: !allSourcesEnabled);
 
+    testWidgets('TV verification catalog D-pad moves through unbuilt rows', (
+      tester,
+    ) async {
+      // Chen 2027-01-01 Android TV GetAV: 上下選擇海報會停住，
+      // 類似死當，只能按返回. The plain lazy SliverGrid relied
+      // on geometry traversal, which cannot reach unbuilt rows
+      // below the viewport. TV now uses RemoteGrid like every
+      // general-source catalog.
+      SharedPreferences.setMockInitialValues({});
+      final preferences = await SharedPreferences.getInstance();
+      tester.view.physicalSize = const Size(960, 540);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppLayout(
+            television: true,
+            formFactor: FormFactor.television,
+            child: Scaffold(
+              body: HumanVerificationCatalogView(
+                repository: _CoverFixtureRepository(),
+                store: testStore(preferences),
+                sourceId: 'getav',
+                debugInitialCards: [
+                  for (var i = 0; i < 40; i++)
+                    VerificationCard(
+                      '作品$i',
+                      'https://getav.net/zh-TW/censored/$i',
+                      '',
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(RemoteGrid), findsOneWidget);
+      String? focusedTitle() => FocusManager.instance.primaryFocus?.context
+          ?.findAncestorWidgetOfExactType<DramaTile>()
+          ?.drama
+          .title;
+      // Focus the first poster, then walk down past the rows
+      // built for the first viewport: focus must keep moving.
+      final detector = tester.widget<FocusableActionDetector>(
+        find
+            .descendant(
+              of: find.byType(DramaTile).first,
+              matching: find.byType(FocusableActionDetector),
+            )
+            .first,
+      );
+      detector.focusNode?.requestFocus();
+      await tester.pump();
+      expect(focusedTitle(), isNotNull);
+      final start = focusedTitle();
+      for (var i = 0; i < 6; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump(const Duration(milliseconds: 250));
+      }
+      expect(focusedTitle(), isNotNull);
+      expect(focusedTitle(), isNot(start));
+      // And back up again without freezing.
+      for (var i = 0; i < 6; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump(const Duration(milliseconds: 250));
+      }
+      expect(focusedTitle(), isNotNull);
+    }, skip: !allSourcesEnabled);
+
     testWidgets('jable chips start from the site-category seed', (
       tester,
     ) async {
@@ -4413,9 +4485,10 @@ void main() {
       expect(inPage, contains('clicked-load-more'));
       expect(inPage, contains('__dtvPagerResult'));
       expect(inPage, contains("'3'"));
+      // Jable sparse page still offers load-more (2027-01-01).
       expect(
         verificationHasMore(humanVerificationConfigs['jable']!, 12, ''),
-        isFalse,
+        isTrue,
       );
       expect(verificationHasMore(xo, 0, 'https://xojav.tv/2/'), isTrue);
     });
@@ -5420,6 +5493,25 @@ void main() {
           lineCount: 0,
         ),
         isTrue,
+      );
+      // xo unbound ambient preview held for the bound feature
+      // (Chen 2027-01-01 Android TV: ~6s 320x180 loop played,
+      // bound stream arrived ~0.15s later); bound xo plays.
+      expect(
+        verificationWeakCaptureHeld(
+          sourceId: 'xo',
+          bound: false,
+          lineCount: 0,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationWeakCaptureHeld(
+          sourceId: 'xo',
+          bound: true,
+          lineCount: 0,
+        ),
+        isFalse,
       );
       // Jable capture flow unchanged.
       expect(

@@ -72,6 +72,36 @@ func TestNativeCoverAttemptsMatrix(t *testing.T) {
 	}
 }
 
+// huaduys posters share one slow external host: the race head
+// must carry the wsrv edge variant second, not four same-host
+// Referer/UA variants saturating it (Chen log 2027-01-01:
+// aa.3010.top deadline-exceeded, posters trickling).
+func TestHuaduysCoverAttemptsRaceWsrVariant(t *testing.T) {
+	d := &Downloader{}
+	drama := nativeDrama{
+		ID: "huaduys:25792", Source: sourceHuaduys, SourceID: "25792",
+	}
+	address := "https://aa.3010.top/upload/vod/20260602-1/abc.jpg"
+	referer := nativeCoverRefererForDrama(d, drama, address)
+	attempts := nativeCoverAttemptsForDrama(address, d, drama, referer)
+	if len(attempts) < 4 {
+		t.Fatalf("attempts = %d, want race head", len(attempts))
+	}
+	if attempts[0].address != address {
+		t.Fatalf("first attempt = %q, want origin", attempts[0].address)
+	}
+	if !strings.HasPrefix(attempts[1].address, "https://wsrv.nl/") {
+		t.Fatalf("second attempt = %q, want wsrv edge variant", attempts[1].address)
+	}
+	// Other retry sources keep the plain matrix (no wsrv).
+	other := nativeDrama{ID: "javrate:1", Source: sourceJavrate, SourceID: "1"}
+	for _, attempt := range nativeCoverAttemptsForDrama(address, d, other, referer) {
+		if strings.HasPrefix(attempt.address, "https://wsrv.nl/") {
+			t.Fatalf("javrate matrix gained wsrv variant: %q", attempt.address)
+		}
+	}
+}
+
 // A poster host that refuses the detail-page Referer (403) but
 // serves the homepage Referer must still yield a poster: the
 // single-attempt path blanked every XMOREX/GetAV/huaduys poster

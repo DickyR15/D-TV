@@ -8,7 +8,8 @@ import 'dart:io'
         HttpServer,
         HttpStatus,
         InternetAddress,
-        Platform;
+        Platform,
+        Socket;
 import 'dart:math' show Random;
 
 import 'package:flutter/material.dart';
@@ -61,6 +62,20 @@ class HumanVerificationCatalogController {
 /// The episode keeps its own detail address so the detail page
 /// can list episodes and play the selected one; grouping never
 /// invents an address the site did not list.
+/// Trailers are not episodes on film/TV sources (Chen
+/// 2027-01-01): 預告片/先導片/片花/trailer entries are
+/// deleted, never numbered or kept as a playable line.
+bool isTrailerEpisodeLabel(String label) {
+  final text = label.trim();
+  if (RegExp(r'預告|预告|先導|先导|片花|花絮|花絮').hasMatch(text)) {
+    return true;
+  }
+  return RegExp(
+    r'^(trailer|teaser|preview)$',
+    caseSensitive: false,
+  ).hasMatch(text);
+}
+
 class VerificationEpisodeRef {
   const VerificationEpisodeRef({
     required this.number,
@@ -624,6 +639,39 @@ bool isVerificationCatalogCard(
         title.trim().length >= 2 &&
         !junk.contains(title.trim());
   }
+  // 劇兔 works live at /title/<id>.html (play pages
+  // /watch/<id>-<line>-<ep>.html; verified live 2026-12-30
+  // from Chen's loaded homepage + indexed title page — the
+  // guessed /detail/ shape read zero works and the page sat
+  // on 讀不到作品 over a full homepage);
+  // /browse/<type>.html and /filter/<type>-… listings and
+  // nav labels are never cards.
+  if (uri.host.toLowerCase().endsWith('gitube.tv')) {
+    const junk = {
+      '劇兔',
+      '剧兔',
+      '首頁',
+      '首页',
+      '全部',
+      '電影',
+      '電視劇',
+      '綜藝',
+      '動漫',
+      '動畫',
+      '短劇',
+      '排行',
+      '排行榜',
+      '立即播放',
+      '查看詳情',
+      '詳情',
+      '播放',
+    };
+    return RegExp(
+          r'^/(title/\d+|detail/\d+|watch/\d+-\d+-\d+)\.html$',
+        ).hasMatch(uri.path) &&
+        title.trim().length >= 2 &&
+        !junk.contains(title.trim());
+  }
   // MacCMS listing shapes are categories/search/filter pages,
   // never works (huaduys subcategories link to
   // /index.php/vod/type/id/<n>.html and became cards, Chen
@@ -831,20 +879,151 @@ bool isVerificationCatalogCard(
 /// homepage fully rendered, status stuck on 正在等待頁面完成）.
 enum VerificationCatalogEntry { challenge, enter, wait, failed }
 
-const verificationCatalogEmptyPollLimit = 15;
+const verificationCatalogEmptyPollLimit = 60;
+
+/// Bounded detail reloads after an ad/error-page hijack
+/// (huaduys detail landed on chromewebdata three polls in a
+/// row and failed at the old limit of 2, then the same title
+/// played on a later retry — Chen 2026-12-31 log). Reloads
+/// past the first advance to the next mirror seed when the
+/// source has mirrors, so a dead mirror host is not retried
+/// for the whole budget.
+const verificationDetailHijackReloadLimit = 5;
+
+/// Polls to ignore a still-hijacked page after a reload: the
+/// reload navigation needs time to land, and counting every
+/// 350ms poll burned the whole budget in ~1s while the error
+/// page was still showing (huaduys log 2026-12-31).
+const verificationDetailHijackGracePolls = 8;
+
+({bool reload, bool advanceMirror}) verificationDetailHijackReload({
+  required int reloadsSoFar,
+  required bool hasMirrors,
+}) {
+  if (reloadsSoFar >= verificationDetailHijackReloadLimit) {
+    return (reload: false, advanceMirror: false);
+  }
+  return (reload: true, advanceMirror: hasMirrors && reloadsSoFar >= 1);
+}
 
 VerificationCatalogEntry verificationCatalogEntryDecision({
   required bool challenge,
   required int itemCount,
   required int emptyPolls,
+  int renderedWorks = 0,
+  bool challengeWidget = false,
+  int emptyPollLimit = verificationCatalogEmptyPollLimit,
 }) {
+  // A page that already renders readable works is loaded even
+  // when a hidden Turnstile iframe keeps the challenge flag
+  // set (javrate first entry sat on the site page until Chen
+  // switched source and back, 2026-12-31). Sparse extractions
+  // arrive here as itemCount 0 from the caller, so a genuine
+  // challenge with only junk cards still waits for the user.
+  if (itemCount >= 3) return VerificationCatalogEntry.enter;
+  // A VISIBLE tick-box widget gates the catalog even when
+  // work links already render behind it (xo/javrate on
+  // Android TV, Chen 2027-01-01: checkbox popped up, then
+  // vanished, catalog never appeared). That is the user's
+  // verification to complete personally — reveal it stably
+  // and never seed-reload it away. A hidden widget never
+  // sets this flag (extraction checks visibility/size).
+  if (challengeWidget) return VerificationCatalogEntry.challenge;
+  // Page already renders work links but extraction read none
+  // (javrate +1724: site catalog visible, stuck revealed):
+  // not a human challenge — stay masked and keep polling /
+  // bounded-reload instead of uncovering the site page.
+  if (renderedWorks >= 3) return VerificationCatalogEntry.wait;
   if (challenge) return VerificationCatalogEntry.challenge;
   if (itemCount > 0) return VerificationCatalogEntry.enter;
-  if (emptyPolls >= verificationCatalogEmptyPollLimit) {
+  if (emptyPolls >= emptyPollLimit) {
     return VerificationCatalogEntry.failed;
   }
   return VerificationCatalogEntry.wait;
 }
+
+/// Consecutive non-challenge polls a revealed verification
+/// page stays revealed after the challenge flag flickers off
+/// (widget re-render / post-tick redirect on a slow Android
+/// WebView). Re-masking on the first flicker made the
+/// tick-box pop up and vanish before Chen could tick it
+/// (xo/javrate Android TV, 2027-01-01); holding ~8 polls
+/// (2.8s at 350ms) lets the redirect land works, which enter
+/// immediately, and only a page that stays challenge-free
+/// with no works returns to the masked wait/reload path.
+const verificationChallengeHoldPolls = 8;
+
+bool verificationChallengeHold({
+  required bool latched,
+  required bool challengeNow,
+  required int itemCount,
+  required int clearPolls,
+}) =>
+    latched &&
+    !challengeNow &&
+    itemCount < 3 &&
+    clearPolls < verificationChallengeHoldPolls;
+
+/// An extraction poll may only burn the bounded empty-wait
+/// budget once the page itself finished loading. On Android
+/// TV the seed page can take far longer than 60×350ms to
+/// load; counting those polls failed the entry and
+/// seed-reloaded the page mid-load / mid-verification,
+/// looping xo/javrate forever while Windows (faster load,
+/// session already valid) entered normally (Chen
+/// 2027-01-01). A challenge sighting or readable works
+/// always count — they prove the page rendered.
+bool verificationCatalogPollCountsTowardEmpty({
+  required bool pageReady,
+  required bool challengeNow,
+  required int itemCount,
+}) => pageReady || challengeNow || itemCount >= 3;
+
+/// Bounded masked loading: a page whose readyState never
+/// reaches complete (ads/long-polling keep it interactive on
+/// Android TV) and whose tick-box detection missed must not
+/// sit on 正在載入目錄 forever — the not-counting branch above
+/// had no bound, so javrate/xo never revealed the checkbox
+/// for Chen to tick (2027-01-01 evening). After this many
+/// loading polls the page is revealed as-is with guidance;
+/// polling continues, readable works still enter at once,
+/// and a detected challenge latches as usual. Jable keeps a
+/// longer bound at its verified slower cadence.
+int verificationCatalogLoadingPollLimit(String sourceId) =>
+    sourceId == 'jable' ? 60 : 34;
+
+bool verificationCatalogStuckReveal({
+  required int loadingPolls,
+  required int limit,
+  required int itemCount,
+  required bool challengeNow,
+}) => !challengeNow && itemCount < 3 && loadingPolls >= limit;
+
+/// Post-verification empty wait (javrate/xo Android TV, Chen
+/// 2027-01-01, third round): the log shows the tick-box
+/// challenge clearing within a few polls, then extraction
+/// reading zero works for the whole 60-poll empty budget,
+/// then a seed reload — which throws the just-completed
+/// verification away and the site asks again, forever.
+/// After a challenge was seen this entry the empty budget
+/// is far longer (the post-tick redirect/render on a slow
+/// TV WebView gets its time, page revealed meanwhile), and
+/// exhausting it fails formally instead of seed-reloading
+/// back into verification. A challenge that clears empty
+/// three rounds in a row is the site looping verification
+/// itself: formal failure with retry, never a fourth loop.
+const verificationPostChallengeEmptyPollLimit = 240;
+const verificationChallengeRoundLimit = 3;
+
+int verificationCatalogEmptyPollLimitFor({required bool challengeSeen}) =>
+    challengeSeen
+    ? verificationPostChallengeEmptyPollLimit
+    : verificationCatalogEmptyPollLimit;
+
+bool verificationSeedReloadAllowed({
+  required bool challengeSeen,
+  required int reloads,
+}) => !challengeSeen && reloads < 2;
 
 /// Mirror-seed rotation for sources with [HumanVerificationConfig]
 /// mirror hosts (huaduys). Chen #2985: www.huaduys.org answered
@@ -1195,7 +1374,7 @@ bool verificationIsEmbedLine(
   // play-click none x3, lines=0, Chen 2026-12-21 log).
   return verificationIsSourceUrl(config, url) &&
       RegExp(
-        r'/(vod/play/id/\d+|vodplay/\d+|play/\d+-\d+-\d+\.html)',
+        r'/(vod/play/id/\d+|vodplay/\d+|play/\d+-\d+-\d+\.html|watch/\d+-\d+-\d+\.html)',
       ).hasMatch(uri.path.toLowerCase());
 }
 
@@ -1667,6 +1846,16 @@ final _verificationDurationPattern = RegExp(r'\b\d{1,2}:\d{2}(?::\d{2})?\b');
 String verificationDurationIn(String text) =>
     _verificationDurationPattern.firstMatch(text)?.group(0) ?? '';
 
+/// Leading ad badge the site fuses into the work title
+/// (Jable 無碼 listing: 「[廣告] MDX-082 …」, Chen 2027-01-01 —
+/// the work is real, only the badge is not its name; delete
+/// the badge, keep the work). Bracket variants both widths,
+/// repeated badges collapse too.
+final _verificationAdBadgePrefix = RegExp(
+  r'^(?:[\[\【\［\(\（]\s*(?:廣告|广告|AD)\s*[\]\】\］\)\）]\s*)+',
+  caseSensitive: false,
+);
+
 /// Card title with any duration chip and excess whitespace removed.
 String verificationCleanCardTitle(String raw) => raw
     .replaceAll(_verificationDurationPattern, ' ')
@@ -1677,7 +1866,59 @@ String verificationCleanCardTitle(String raw) => raw
     // badge, not title; a badge-only title is left for the
     // merge/filter layers to reject in favour of the heading row.
     .replaceFirst(RegExp(r'^(19|20)\d{2}\s*\d{1,4}\s*/\s*\d{1,4}\s*(?=\D)'), '')
+    .replaceFirst(_verificationAdBadgePrefix, '')
     .trim();
+
+/// Display title for a card whose site concatenates an alias
+/// ahead of the canonical title (劇兔/gitube, Chen 2026-12-31:
+/// 「哈利·波特與魔法石2026 哈利波特：神祕的魔法石」 and
+/// 「第二個訊號 信號2」 — detail entered, but the card kept the
+/// concatenated name; Chen: keep the latter, correct one).
+/// Conservative shapes only, so an ordinary spaced title keeps
+/// every segment:
+/// - an alias segment ending in a fused year (…魔法石2026)
+///   ahead of a CJK title drops through that segment;
+/// - two CJK segments where the latter is the shorter
+///   canonical name sharing a character with the alias
+///   （第二個訊號 / 信號2) keep the latter — season/episode
+///   markers （第二季/最終季/劇場版…) are title parts, never
+///   a canonical name, and a longer latter segment
+///   （哈利波特 神祕的魔法石） stays whole.
+String verificationAliasCardTitle(String raw) {
+  final title = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+  final segments = title.split(' ');
+  if (segments.length < 2) return title;
+  bool hasCjk(String value) => RegExp(r'[㐀-鿿豈-﫿]').hasMatch(value);
+  for (var i = 0; i < segments.length - 1; i++) {
+    final rest = segments.sublist(i + 1).join(' ');
+    if (RegExp(r'[㐀-鿿豈-﫿](?:19|20)\d{2}$').hasMatch(segments[i]) &&
+        hasCjk(rest) &&
+        rest.runes.length >= 3) {
+      return rest;
+    }
+  }
+  if (segments.length == 2) {
+    final alias = segments[0];
+    final canonical = segments[1];
+    final marker = RegExp(
+      r'^(第.{1,3}[季部集話话回]|最終季|最终季|劇場版|剧场版|電影版|电影版|特別篇|特别篇|外傳|外传|前傳|前传|續集|续集|完結篇|完结篇)$',
+    );
+    if (hasCjk(alias) &&
+        hasCjk(canonical) &&
+        alias.runes.length >= 4 &&
+        canonical.runes.length >= 2 &&
+        canonical.runes.length < alias.runes.length &&
+        !marker.hasMatch(canonical) &&
+        canonical.runes.any(
+          (rune) =>
+              hasCjk(String.fromCharCode(rune)) &&
+              alias.contains(String.fromCharCode(rune)),
+        )) {
+      return canonical;
+    }
+  }
+  return title;
+}
 
 bool _verificationPlaceholderCover(String value, {bool tokenScoped = false}) {
   final lower = value.toLowerCase();
@@ -2559,6 +2800,16 @@ String verificationCardSourceId(
     // native-catalog records of the same work.
     final work = RegExp(r'^(series|video)/([^/]+)/?$').firstMatch(path);
     if (work != null) return '${work.group(1)}/${work.group(2)}';
+  } else if (config.sourceId == 'xykk') {
+    // 劇兔 works are /title/{numeric id}.html (play pages
+    // /watch/{id}-{sid}-{nid}.html); the bare id is the
+    // identity detailUrl rebuilds from — keeping the whole
+    // title/….html path doubled the template and broke
+    // detail/playback (Chen 2026-12-30).
+    final title = RegExp(r'^title/(\d+)\.html$').firstMatch(path);
+    if (title != null) return title.group(1)!;
+    final watch = RegExp(r'^watch/(\d+)-\d+-\d+\.html$').firstMatch(path);
+    if (watch != null) return watch.group(1)!;
   } else if (config.sourceId == 'gimyai') {
     // Works are /detail/{numeric id}.html and the native
     // provider's identity is that bare id (gimyai:256503), so
@@ -2587,9 +2838,14 @@ int verificationRemarkEpisodeCount(String remark) {
     RegExp(
       r'(?:更新至|更新到|更新|全|共)\s*(?:泄漏版|抢先版|搶先版)?\s*第?\s*([0-9]{1,4})\s*[集話话回期]',
     ),
+    // 劇兔 badges also read 更新第02集 / 全26 (no 集 unit).
+    RegExp(r'^更新\s*第\s*0*([0-9]{1,4})\s*[集話话回期]$'),
+    RegExp(r'^全\s*0*([0-9]{1,4})$'),
     RegExp(r'([0-9]{1,4})\s*[集期]全'),
     RegExp(r'第\s*([0-9]{1,4})\s*[集期]完結'),
-    RegExp(r'^(?:更新至|更新到)\s*第?\s*([0-9]{1,4})$'),
+    RegExp(r'^(?:更新至|更新到|更新中|连载至|連載至|连载中|連載中)\s*第?\s*([0-9]{1,4})\s*[集話话回期]?$'),
+    RegExp(r'^(?:完结|完結)\s*0*([0-9]{1,4})\s*[集話话回期]$'),
+    RegExp(r'^0*([0-9]{1,4})\s*[集期](?:完结|完結)$'),
     RegExp(r'^([0-9]{1,4})[集期]$'),
   ]) {
     final match = pattern.firstMatch(text);
@@ -2646,22 +2902,40 @@ Drama verificationCardDrama(
             config.sourceId == 'huangguo-video' ||
             // huaduys carries series （動漫/AI短劇）; a card with no
             // harvested count must not fabricate 共1集 either.
-            config.sourceId == 'huaduys')
+            config.sourceId == 'huaduys' ||
+            // 劇兔 series/short-drama cards badge 更新至N集/全N集;
+            // no harvested count must never fabricate 共1集
+            // (Chen 2026-12-31: 外部海報共多少集數是錯誤的).
+            config.sourceId == 'xykk')
       ? 0
       : 1;
+  // 劇兔 cards concatenate alias + canonical title; display
+  // the canonical latter name (Chen 2026-12-31), keeping the
+  // site's concatenated name as originalTitle. Applied here
+  // so cached cards heal too, not only fresh extractions.
+  // Cleaned here too so cached cards heal: a stored
+  // 「[廣告] …」 title displays without the badge (Jable,
+  // Chen 2027-01-01), exactly like a fresh extraction.
+  final cardTitle = verificationCleanCardTitle(
+    config.sourceId == 'xykk'
+        ? verificationAliasCardTitle(card.title)
+        : card.title,
+  );
   // Known alias titles display under the canonical name
   // （訊號2 -> 信號2） with the site name kept for traceability;
   // a tv/ detail path proves the TV category for 訊號 alone.
   final correctedTitle = knownTitleCorrection(
-    card.title,
+    cardTitle,
     category: sourceId.startsWith('tv/') ? '電視劇' : '',
   );
   return Drama(
     id: '${config.sourceId}:$sourceId',
     source: config.sourceId,
     sourceId: sourceId,
-    title: correctedTitle.isNotEmpty ? correctedTitle : card.title,
-    originalTitle: correctedTitle.isNotEmpty ? card.title : '',
+    title: correctedTitle.isNotEmpty ? correctedTitle : cardTitle,
+    originalTitle: cardTitle != card.title || correctedTitle.isNotEmpty
+        ? card.title
+        : '',
     cover: card.cover,
     coverCandidates: card.coverCandidates,
     coverData: card.coverData,
@@ -2675,6 +2949,11 @@ Drama verificationCardDrama(
     // the bare year; a real runtime badge stays.
     badge: folded > 1 && folded >= remarkCount
         ? '共$folded集'
+        : remarkCount > 0 &&
+              !card.duration.contains('集') &&
+              !card.duration.contains('話') &&
+              !card.duration.contains('期')
+        ? '共$remarkCount集'
         : ppnixMovie &&
               remarkCount == 0 &&
               (card.duration.trim().isEmpty ||
@@ -2692,6 +2971,73 @@ Drama verificationCardDrama(
 /// （共30集 denominator, folded episodes) never downgrades the
 /// badge, and a single adopted episode never overwrites a
 /// runtime/remark badge.
+/// 劇兔 background episode-count proof (Chen 2027-01-01: some
+/// cards only updated their external badge after entering
+/// detail — site labels like 已完結/全集 state no number).
+/// Same-origin fetch inside the verified WebView (native fetch
+/// hits the verification wall), counting only /watch/ anchors
+/// bound to each work id, grouped by line: the fullest line's
+/// distinct episode positions are the count, so lines never
+/// multiply it and a film's version lines prove 1. Result
+/// stashes on window.__dtvXykkCountsResult for Dart to poll.
+String verificationXykkCountsFetchScript(List<String> ids) {
+  final encoded = jsonEncode(ids);
+  return '''
+(() => {
+  window.__dtvXykkCountsResult = null;
+  const ids = $encoded;
+  const counts = {};
+  let next = 0;
+  const worker = async () => {
+    while (next < ids.length) {
+      const id = ids[next++];
+      try {
+        const r = await fetch('/title/' + id + '.html', {
+          credentials: 'include', redirect: 'follow',
+          referrer: location.href,
+        });
+        const text = (await r.text()).slice(0, 2000000);
+        if (text.includes('Just a moment') ||
+            text.includes('challenge-form')) continue;
+        const lines = {};
+        const re = new RegExp('/watch/' + id + '-(\\\\d+)-(\\\\d+)\\\\.html', 'g');
+        let m;
+        while ((m = re.exec(text)) !== null) {
+          (lines[m[1]] = lines[m[1]] || new Set()).add(m[2]);
+        }
+        let best = 0;
+        for (const sid in lines) best = Math.max(best, lines[sid].size);
+        if (best > 0) counts[id] = best;
+      } catch (e) {}
+    }
+  };
+  Promise.all([worker(), worker(), worker(), worker()]).then(() => {
+    window.__dtvXykkCountsResult = JSON.stringify(counts);
+  });
+  return 'started';
+})()
+''';
+}
+
+/// Proven counts from the stash above; anything malformed or
+/// non-positive is dropped, never fabricated.
+Map<String, int> verificationXykkCountsFromResult(Object? raw) {
+  final counts = <String, int>{};
+  try {
+    final decoded = jsonDecode('${raw ?? ''}');
+    if (decoded is Map) {
+      decoded.forEach((key, value) {
+        final id = '$key';
+        final count = value is num ? value.toInt() : 0;
+        if (RegExp(r'^\d{1,12}$').hasMatch(id) && count > 0) {
+          counts[id] = count;
+        }
+      });
+    }
+  } catch (_) {}
+  return counts;
+}
+
 VerificationCard verificationCardWithEpisodeBadge(
   VerificationCard card,
   int adoptedEpisodes,
@@ -2740,7 +3086,9 @@ VerificationCard verificationCardWithProvenEpisodeCount(
   VerificationCard card,
   CatalogUpdates updates,
 ) {
-  if (config.sourceId != 'ppnix' && config.sourceId != '5lxtv') {
+  if (config.sourceId != 'ppnix' &&
+      config.sourceId != '5lxtv' &&
+      config.sourceId != 'xykk') {
     return card;
   }
   final drama = verificationCardDrama(config, card);
@@ -2918,6 +3266,31 @@ String verificationNextPageUrl(
     return uri
         .replace(path: '/${gimyai.group(1)}/${fields.join('-')}.html')
         .toString();
+  }
+  // 劇兔 listings: /filter/{type}-{area}-{by}------{page}---{year}.html
+  // (12 dash fields, year last — search-index evidence
+  // 2026-12-30); /browse/{type}.html pages through its
+  // filter address; search pages in its dash fields.
+  if (uri.host.toLowerCase().endsWith('gitube.tv')) {
+    final filter = RegExp(
+      r'^/(filter|search)/([^/]+)\.html$',
+    ).firstMatch(uri.path);
+    if (filter != null) {
+      final fields = filter.group(2)!.split('-');
+      while (fields.length < 12) {
+        fields.add('');
+      }
+      fields[8] = nextPage > 1 ? '$nextPage' : '';
+      return uri
+          .replace(path: '/${filter.group(1)}/${fields.join('-')}.html')
+          .toString();
+    }
+    final browse = RegExp(r'^/browse/(\d+)\.html$').firstMatch(uri.path);
+    if (browse != null) {
+      return uri
+          .replace(path: '/filter/${browse.group(1)}-------$nextPage---.html')
+          .toString();
+    }
   }
   // MacCMS listings page inside the path (huaduys
   // /index.php/vod/type/id/<id>.html -> …/id/<id>/page/<n>.html;
@@ -3465,6 +3838,19 @@ bool verificationSparseCatalogWait({
   required int previousCount,
   required int attempt,
 }) {
+  // A category switch whose first matched extraction reads
+  // only a handful of cards (Jable 5/7 of a 24-card page,
+  // Chen 2027-01-01 Android TV log) is a still-rendering
+  // grid, not a finished small category: accepting it froze
+  // hasMore=false and scrolling could not continue until a
+  // manual refresh re-extracted the full page. While the
+  // previous listing was fuller, keep polling a bounded few
+  // matched rounds (scroll wakes the lazy grid) on EVERY
+  // verification source; a genuinely small category still
+  // enters after the bound.
+  if (itemCount >= 3 && itemCount < 12 && previousCount >= 12) {
+    return attempt < 4;
+  }
   if (itemCount >= 3) return false;
   if (!const {
     'huaduys',
@@ -3514,20 +3900,14 @@ bool verificationHasMore(
   // the catalog with 載入更多 never offered. A non-empty page
   // always offers it; the pager/exhausted attempt proves
   // the end, exactly as for xo/javrate/huaduys.
-  if (const {
-    'xo',
-    'javrate',
-    'huaduys',
-    'getav',
-    '5lxtv',
-  }.contains(config.sourceId)) {
-    return itemCount > 0;
-  }
-  // 8, not 20: a short first page (small category grid) must not
-  // end the catalog before 載入更多 is even offered; exhausting
-  // every candidate shape is what proves the end.
-  final threshold = config.sourceId == 'ppnix' ? 8 : 20;
-  return itemCount >= threshold;
+  // Every verification source (Chen 2027-01-01: Jable sparse
+  // category page read 5 cards, next link missed, hasMore
+  // froze false and scrolling stopped until manual refresh):
+  // a non-empty page always offers 載入更多； only the site's
+  // own pager (verificationPagerExhausted, checked by the
+  // caller) or an exhausted load-more attempt proves the
+  // end. A short complete catalog costs one extra load.
+  return itemCount > 0;
 }
 
 /// The site's own pager proves there is no next page: at least
@@ -3781,6 +4161,13 @@ bool verificationIsNonCategoryLabel(String name) {
       }.contains(value) ||
       const {
         'english',
+        // Language-switcher labels, never categories (Chen
+        // 2026-12-30: 黃果影片 chips showed 簡/繁/EN).
+        '簡',
+        '繁',
+        '簡體',
+        '繁體',
+        'en',
         '中文',
         '日本語',
         '简体中文',
@@ -4135,6 +4522,26 @@ List<HumanVerificationCategory> verificationSiteCategories(
   // gimyai (Chen 2026-12-21): only the six site-nav categories;
   // 類型/地區/年份/排序 filter links belong to 排序與篩選.
   const gimyaiOrder = ['電視劇', '短劇', '電影', '動漫', '綜藝', '漫劇'];
+  // 劇兔 (Chen 2026-12-30 screenshot): exactly the site nav
+  // categories in site order; 全部 is the homepage listing.
+  // 類型/地區/年份/排序 filter links belong to 排序與篩選.
+  const gitubeOrder = [
+    '全部',
+    '電視劇',
+    '短劇',
+    'AI短劇',
+    '電影',
+    '動漫',
+    '綜藝',
+    '陸劇',
+    '韓劇',
+    '美劇',
+    '日劇',
+    '台劇',
+    '港劇',
+    '海外劇',
+    '紀錄片',
+  ];
   final allowOrder = switch (config.sourceId) {
     'ppnix' => ppnixOrder,
     'getav' => getavOrder,
@@ -4142,6 +4549,7 @@ List<HumanVerificationCategory> verificationSiteCategories(
     'javrate' => javrateOrder,
     'huaduys' => huaduysOrder,
     'gimyai' => gimyaiOrder,
+    'xykk' => gitubeOrder,
     _ => const <String>[],
   };
   for (final row in rows) {
@@ -4189,7 +4597,25 @@ List<HumanVerificationCategory> verificationSiteCategories(
           '中文字幕A片': '中文字幕',
           '無碼破解A片': '無碼破解',
         };
-        final aliased = config.sourceId == 'getav'
+        const gitubeAliases = {
+          'AI短剧': 'AI短劇',
+          '短剧': '短劇',
+          '电视剧': '電視劇',
+          '电影': '電影',
+          '动漫': '動漫',
+          '综艺': '綜藝',
+          '陆剧': '陸劇',
+          '韩剧': '韓劇',
+          '美剧': '美劇',
+          '日剧': '日劇',
+          '台剧': '台劇',
+          '港剧': '港劇',
+          '海外剧': '海外劇',
+          '纪录片': '紀錄片',
+        };
+        final aliased = config.sourceId == 'xykk'
+            ? gitubeAliases[compact]
+            : config.sourceId == 'getav'
             ? labelAliases[compact] ?? labelAliases[compact.toLowerCase()]
             : config.sourceId == 'javrate'
             ? javrateAliases[compact] ?? javrateAliases[compact.toLowerCase()]
@@ -4249,7 +4675,9 @@ List<HumanVerificationCategory> verificationSiteCategories(
             config.sourceId == 'huaduys' ||
             // gimyai listings are /explore/{type}-….html shapes
             // the generic check refuses; label allowlist gates.
-            config.sourceId == 'gimyai') &&
+            config.sourceId == 'gimyai' ||
+            // gitube listings are /browse/{type}.html shapes.
+            config.sourceId == 'xykk') &&
         verificationIsSourceUrl(config, url) &&
         !RegExp(
           r'/(vod/detail/id/\d+|vod/play/id/\d+|voddetail/?\d+|vodplay/\d+|play/)',
@@ -4322,6 +4750,7 @@ List<HumanVerificationCategory> verificationSiteCategories(
           'gimyai',
           '5lxtv',
           'huaduys',
+          'xykk',
         }.contains(config.sourceId)) {
       final have = out.map((c) => c.name).toSet();
       final urls = out.map((c) => c.url).toSet();
@@ -4355,7 +4784,9 @@ List<HumanVerificationCategory> verificationSiteCategories(
           allowOrder.indexOf(a.name).compareTo(allowOrder.indexOf(b.name)),
     );
   }
-  if (config.sourceId == 'ppnix' || config.sourceId == 'gimyai') {
+  if (config.sourceId == 'ppnix' ||
+      config.sourceId == 'gimyai' ||
+      config.sourceId == 'xykk') {
     // 全部 is the landing listing even when the nav harvest did
     // not surface it; 電影/電視劇 must both be present to adopt.
     final names = out.map((c) => c.name).toSet();
@@ -4535,12 +4966,8 @@ class PpnixFilterSelection {
       genre.isEmpty && country.isEmpty && year.isEmpty && sort.isEmpty;
 
   /// Non-default conditions in effect (item 9 marker count).
-  int get activeCount => [
-    genre,
-    country,
-    year,
-    sort,
-  ].where((value) => value.isNotEmpty).length;
+  int get activeCount =>
+      [genre, country, year, sort].where((value) => value.isNotEmpty).length;
 
   PpnixFilterSelection copyWith({
     String? genre,
@@ -5767,6 +6194,103 @@ List<(String, List<HumanVerificationCategory>)> verificationGimyaiFilterGroups(
   ];
 }
 
+/// 劇兔 排序與篩選 groups for one chip (Chen 2026-12-30:
+/// subcategories into the panel): site order 類型/地區/年份/
+/// 排序， filter listing /filter/{type}-{area}-{by}------{page}
+/// ---{year}.html (12 dash fields, evidenced by indexed
+/// /filter/2--time---------.html and /filter/14-----------.html).
+/// Picking an option loads that filtered listing; it never
+/// becomes a chip. Type ids mirror the seed categories.
+List<(String, List<HumanVerificationCategory>)> verificationGitubeFilterGroups(
+  String category, {
+  int currentYear = 2026,
+}) {
+  const typeIds = {
+    '電視劇': '2',
+    '短劇': '34',
+    '電影': '1',
+    '動漫': '4',
+    '綜藝': '29',
+    '陸劇': '13',
+    '韓劇': '20',
+    '美劇': '16',
+    '日劇': '15',
+    '台劇': '14',
+    '港劇': '21',
+    '海外劇': '31',
+    '紀錄片': '22',
+    'AI短劇': '32',
+  };
+  final context = typeIds.containsKey(category) ? category : '電視劇';
+  String filter({
+    String? type,
+    String area = '',
+    String by = '',
+    String year = '',
+  }) {
+    final fields = List<String>.filled(12, '');
+    fields[0] = type ?? typeIds[context]!;
+    fields[1] = area;
+    fields[2] = by;
+    fields[11] = year;
+    return 'https://gitube.tv/filter/${fields.join('-')}.html';
+  }
+
+  // Chen 2026-12-30: no 類型 row at all — the main categories
+  // are the external chips （短劇/AI短劇 included); the panel
+  // only carries 地區/年份/排序. 短劇/AI短劇 also have no 地區
+  // row and 排序 starts at 按更新 (no 全部).
+  final isShort = context == '短劇' || context == 'AI短劇';
+  const areas = [
+    '中國大陸',
+    '大陸',
+    '韓國',
+    '日本',
+    '台灣',
+    '香港',
+    '美國',
+    '歐美',
+    '泰國',
+    '英國',
+    '法國',
+    '新加坡',
+    '越南',
+    '其他',
+  ];
+  return [
+    if (!isShort)
+      (
+        '地區',
+        [
+          HumanVerificationCategory('全部', filter()),
+          for (final area in areas)
+            HumanVerificationCategory(
+              area,
+              filter(area: Uri.encodeComponent(area)),
+            ),
+        ],
+      ),
+    (
+      '年份',
+      [
+        HumanVerificationCategory('全部', filter()),
+        for (var year = currentYear + 1; year >= 2013; year--)
+          HumanVerificationCategory('$year', filter(year: '$year')),
+      ],
+    ),
+    (
+      '排序',
+      [
+        if (!isShort) HumanVerificationCategory('全部', filter()),
+        HumanVerificationCategory('按更新', filter(by: 'time')),
+        HumanVerificationCategory('按上架', filter(by: 'time_add')),
+        HumanVerificationCategory('週人氣', filter(by: 'hits_week')),
+        HumanVerificationCategory('總人氣', filter(by: 'hits')),
+      ],
+    ),
+  ];
+}
+
 /// Which category a stored/selected name resolves to after the
 /// chip list changes (site extraction replacing the seed, or an old
 /// 全部/最新 selection from a previous build): exact name first,
@@ -5777,11 +6301,13 @@ HumanVerificationCategory verificationResolveCategory(
   String selectedName,
 ) {
   for (final category in categories) {
-    // xo's eight group headings never chip (Chen
-    // 2026-12-23), so a stored group selection falls through
-    // to the latest listing below like any stale heading.
-    if (category.name == selectedName &&
-        !verificationIsNonCategoryLabel(category.name)) {
+    // An exact name in the chip list is a chip, full stop:
+    // AI短劇 is a huaduys subcategory (global non-category
+    // label) but a 劇兔 main chip, and excluding it here made
+    // selecting it resolve to 全部 while its works showed
+    // (Chen 2027-01-01). Stale headings not in the list still
+    // fall through below.
+    if (category.name == selectedName) {
       return category;
     }
   }
@@ -5789,8 +6315,19 @@ HumanVerificationCategory verificationResolveCategory(
   // equivalent (Chen 2026-12-21: 5lxtv 短劇 -> 成人短劇, GetAV
   // 中文字幕 -> 字幕）; exact matches above win first, so a source
   // that really has 中文字幕 keeps it.
-  const renamed = {'短劇': '成人短劇', '中文字幕': '字幕'};
-  final alias = renamed[selectedName];
+  const renamed = {
+    '短劇': '成人短劇',
+    '中文字幕': '字幕',
+    // 劇兔 AI短劇 chip jumped back to 全部 (Chen 2027-01-01):
+    // the stored/displayed name can carry a space (AI 短劇) or
+    // simplified form while the chip identity is AI短劇.
+    'AI短剧': 'AI短劇',
+    'AI 短劇': 'AI短劇',
+    'AI 短剧': 'AI短劇',
+  };
+  final alias =
+      renamed[selectedName] ??
+      renamed[selectedName.replaceAll(RegExp(r'\s+'), '')];
   if (alias != null) {
     for (final category in categories) {
       if (category.name == alias) return category;
@@ -6771,7 +7308,12 @@ bool verificationGetavPosterWait({
     sourceId == 'getav' &&
     itemCount >= 3 &&
     withCover * 20 < itemCount * 19 &&
-    waits < 6;
+    // Mostly-coverless page (5/40 on a category switch, Chen
+    // 2027-01-01 log): the RSC posters land about a second
+    // later; accepting at once painted title cards. Wait a
+    // bounded few polls then; a nearly-covered page still
+    // enters after one poll (catalog first).
+    waits < (withCover * 2 < itemCount ? 4 : 1);
 
 /// Identity of one extracted catalog page for stability
 /// judging: every work address plus how many carry a poster,
@@ -6802,7 +7344,17 @@ bool verificationGetavStableWait({
   required int stablePolls,
   required int attempt,
   required int maxAttempt,
-}) => sourceId == 'getav' && stablePolls < 2 && attempt < maxAttempt;
+  int itemCount = 0,
+}) =>
+    sourceId == 'getav' &&
+    // A full 40-work page is already the complete listing;
+    // waiting for a second identical signature only delayed
+    // every Android TV category switch by seconds while
+    // capFetch drained behind it (Chen 2027-01-01 log:
+    // cards=40 withCover=40, then three more polls).
+    itemCount < 40 &&
+    stablePolls < 2 &&
+    attempt < maxAttempt;
 
 /// Poster-bytes fetch (capFetch) still in flight at a catalog
 /// finalization point: the bound site-hosted cover addresses
@@ -6821,7 +7373,10 @@ bool verificationGetavCapFetchWait({
   required int pending,
   required int waits,
   required int maxWaits,
-}) => sourceId == 'getav' && pending > 0 && waits < maxWaits;
+}) =>
+    (sourceId == 'getav' || sourceId == 'huaduys') &&
+    pending > 0 &&
+    waits < maxWaits;
 
 /// In-flight capFetch count from one extraction's posterDiag
 /// (0 when the payload carries none: older page, other
@@ -6883,7 +7438,14 @@ bool verificationWeakCaptureHeld({
     // Only an activation-bound capture or a collected line's
     // own stream may play; if neither proves the feature,
     // resolution fails formally instead of playing a preview.
-    sourceId == 'getav' && !bound;
+    // xo joins (Chen 2027-01-01 Android TV log, two titles):
+    // the detail page's ambient preview (320x180, ~6s loop,
+    // unbound, cover-CDN host) captured and auto-played at
+    // once, while the bound feature stream arrived ~0.15s
+    // later and was ignored. Hold the unbound capture so the
+    // bound feature replaces it; Windows already received
+    // the bound stream first and is unaffected in practice.
+    (sourceId == 'getav' || sourceId == 'xo') && !bound;
 
 /// javrate's detail page carries its playlist address in the
 /// initial HTML, and the guard's DOM scan captures it before
@@ -9888,6 +10450,23 @@ const _extractCardsJs = r"""
         /(?:更新至|更新到|共|全)\s*第?\s*\d{1,4}\s*(?:集|话|話|期)|\d{1,4}\s*集全/);
       if (badge) duration = clean(badge[0]);
     }
+    // 劇兔 (gitube MacCMS) cards badge 更新至19集 / 更新至第08集 /
+    // 更新第02集 / 全03集 / 24集全 / 更新至30 / 全26 / 已完結.
+    // Harvesting only a runtime left duration empty, so Dart
+    // defaulted every poster to 共1集 (Chen 2026-12-31).
+    if (/(^|\.)gitube\.tv$/i.test(location.hostname)) {
+      const boxText = clean(box.textContent);
+      const badge = boxText.match(
+        /(?:更新至|更新到|更新中|连载至|連載至|连载中|連載中)\s*第?\s*0*\d{1,4}(?!\d)\s*(?:集|话|話|期)?|更新\s*第\s*0*\d{1,4}(?!\d)\s*(?:集|话|話|期)|(?:共|全)\s*0*\d{1,4}(?!\d)\s*(?:集|话|話|期)?|\d{1,4}\s*(?:集全|集完结|集完結)|(?:完结|完結)\s*0*\d{1,4}(?!\d)\s*(?:集|话|話|期)|第\s*0*\d{1,4}(?!\d)\s*(?:集|话|話|期)\s*(?:完结|完結)/);
+      if (badge) duration = clean(badge[0]);
+      else if (/\/browse\/1\.html$/.test(location.pathname)) {
+        // 電影 listing: one work by the site's own category.
+        duration = '共1集';
+      } else if (boxText.includes('已完結') || boxText.includes('已完结') ||
+          boxText.includes('完结') || boxText.includes('完結')) {
+        duration = '已完結';
+      }
+    }
     // ppnix poster anchor badges 「2026 8 / 30」 (year, current
     // episode / total; fused 「20268 / 30」 in one text node).
     // The denominator is the work's episode count and must
@@ -10332,9 +10911,42 @@ const _extractCardsJs = r"""
     } catch (e) { capturedPosters = 0; }
   }
   let posterDiag = null;
-  if (/(^|\.)getav\.net$/i.test(location.hostname)) {
+  // huaduys joins GetAV in-page poster-bytes fetch: its posters
+  // sit behind the same verification wall, and the native
+  // re-download (even with session) was the slow path while
+  // the wait logic already assumed capFetch pending counts —
+  // but this block was GetAV-gated, so huaduys pending was
+  // always 0 and no bytes ever landed (Chen 2026-12-31:
+  // huaduys海報載入慢). RSC pairing stays GetAV-only.
+  const posterBytesHost =
+    /(^|\.)(getav\.net|huaduys\.(org|vip|com))$/i
+      .test(location.hostname);
+  if (posterBytesHost) {
     try {
+      const placeholderCover = (cover) =>
+        /(^|[\/_.\-])(placeholder|blank|loading|logo|spacer|transparent|1x1)([\/_.\-]|$)|\.svg(\?|#|$)/i
+          .test(cover);
+      let ids = [];
+      let imgs = [];
+      let altImgs = [];
+      let altBound = 0;
+      let altNested = 0;
+      let bySlug = {};
+      let structPaired = new Set();
+      let ambiguous = 0;
+      let fallbackBound = 0;
+      let matched = 0;
+      let cardSlugs = new Set();
       let text = '';
+      // Declared here, assigned in the GetAV block below: the
+      // posterDiag ladder after the block reads it, and a
+      // block-scoped const made every GetAV/huaduys extraction
+      // throw ReferenceError there — diag collapsed to
+      // {error: ReferenceError}, capFetchPending read 0, and
+      // Dart never waited for poster bytes (Chen log
+      // 2027-01-01: poster error=ReferenceError, covers full).
+      let stitched = false;
+      if (/(^|\.)getav\.net$/i.test(location.hostname)) {
       try {
         const pushRe =
           /__next_f\.push\(\[\d+,\s*("(?:[^"\\]|\\.)*")\]\)/g;
@@ -10352,7 +10964,7 @@ const _extractCardsJs = r"""
       // no localImg (null/absent) still names its covers under
       // sibling fields there, and falling back to raw innerHTML
       // re-escaped the stream the stitching had just restored.
-      const stitched = text.includes('localImg') ||
+      stitched = text.includes('localImg') ||
         /"(?:img|image|cover|poster|thumbnail|thumb)"/.test(text) ||
         text.includes('/videos/');
       // Address punctuation also rides unicode-escaped
@@ -10382,7 +10994,7 @@ const _extractCardsJs = r"""
           .match(/\/videos\/([^/?#"'\s]+)/i);
         return sm ? normSlug(sm[1].replace(/\.html?$/i, '')) : '';
       };
-      const cardSlugs = new Set();
+      cardSlugs = new Set();
       for (const card of cardsOut) {
         const slug = cardSlugOf(card.url);
         if (slug) cardSlugs.add(slug);
@@ -10409,7 +11021,7 @@ const _extractCardsJs = r"""
         }
         return hit;
       };
-      const ids = [];
+      ids = [];
       const idRe = /"([a-zA-Z0-9][a-zA-Z0-9_.-]{2,60})"/g;
       let im;
       while ((im = idRe.exec(text)) !== null) {
@@ -10436,7 +11048,7 @@ const _extractCardsJs = r"""
         }
         return cover;
       };
-      const imgs = [];
+      imgs = [];
       // The local-cover field also rides as local_img /
       // localImage, and its value as a one-element array or a
       // {url|src|path} object on the site-hosted （無碼/FC2)
@@ -10462,7 +11074,7 @@ const _extractCardsJs = r"""
       // names the work, never a nested actress/avatar image,
       // never a preview/sample/trailer address, and only to
       // fill a card localImg left coverless （寧缺勿錯圖）.
-      const altImgs = [];
+      altImgs = [];
       // Sibling-field name variants (snake_case, *Image,
       // plural arrays) and array/object values ride the same
       // site-hosted rows; collect them under the same strict
@@ -10597,9 +11209,9 @@ const _extractCardsJs = r"""
         const at = fieldDepthInSpan(span, pos);
         return at.depth === 1 && at.brackets === 0;
       };
-      const bySlug = {};
+      bySlug = {};
       const bySlugDist = {};
-      const structPaired = new Set();
+      structPaired = new Set();
       let ambiguous = 0;
       let fallbackBound = 0;
       // A placeholder/logo cover bound first (series/SEO
@@ -10728,6 +11340,7 @@ const _extractCardsJs = r"""
           }
         }
       }
+      } // end GetAV RSC pairing
       // Poster-bytes fetch fallback (Chen 2026-12-23 log:
       // 無碼 withCover=40/40 all site-hosted addresses, but
       // captured=0 — capNoImg+capTainted covered every card,
@@ -10776,7 +11389,7 @@ const _extractCardsJs = r"""
       try {
         const stash = window.__dtvPosterBytes ||
           (window.__dtvPosterBytes = {});
-        // Bounded concurrency (7): firing one fetch per card
+        // Bounded concurrency (12, matching the native cover pool): firing one fetch per card
         // at once (40 on a full grid) queued behind the
         // browser's per-host limit anyway and starved the
         // first posters; a small pool lands bytes steadily
@@ -10786,7 +11399,7 @@ const _extractCardsJs = r"""
         const fetchState = window.__dtvPosterFetchState ||
           (window.__dtvPosterFetchState = {active: 0, queue: []});
         const pumpPosterFetches = () => {
-          while (fetchState.active < 7 &&
+          while (fetchState.active < 12 &&
               fetchState.queue.length > 0) {
             const task = fetchState.queue.shift();
             fetchState.active++;
@@ -10849,7 +11462,8 @@ const _extractCardsJs = r"""
             try {
               host = new URL(candidate, location.href).hostname;
             } catch (e) { continue; }
-            if (/(^|\.)getav\.net$/i.test(host)) {
+            if (/(^|\.)(getav\.net|huaduys\.(org|vip|com))$/i
+                .test(host)) {
               cover = candidate;
               break;
             }
@@ -10901,7 +11515,29 @@ const _extractCardsJs = r"""
             }
           };
           if (isExternal) {
-            for (const candidate of externalCovers) {
+            // huaduys covers sit on an external image host
+            // whose CORS blocks the in-page fetch; the weserv
+            // edge proxy (already used as poster fallback
+            // elsewhere) serves bytes with CORS, so the grid
+            // lands together instead of trickling (Chen
+            // 2026-12-31: huaduys第一次海報一張一張出現).
+            const huaduysPage = /(^|\.)huaduys\.(org|vip|com)$/i
+              .test(location.hostname);
+            if (huaduysPage) {
+              if (externalCovers.length) {
+                chainAdd('https://images.weserv.nl/?url=' +
+                  encodeURIComponent(externalCovers[0]
+                    .replace(/^https?:\/\//i, '')) +
+                  '&w=440&h=660&fit=inside&output=jpg&q=80');
+              }
+            }
+            // huaduys: weserv only in-page. The originals behind
+            // it are CORS-blocked/slow (aa.3010.top deadline
+            // failures, Chen log 2027-01-01), and walking them
+            // serially at 4s each kept the queue busy after the
+            // grid entered, so posters trickled one by one. The
+            // native path races its own wsrv variant too.
+            for (const candidate of huaduysPage ? [] : externalCovers) {
               if (/\.avif(\?|#|$)/i.test(candidate)) {
                 chainAdd(candidate.replace(/\.avif(?=\?|#|$)/i, '.jpg'));
                 chainAdd(candidate.replace(/\.avif(?=\?|#|$)/i, '.webp'));
@@ -10917,7 +11553,19 @@ const _extractCardsJs = r"""
             for (const address of fetchChain) {
               stage = 'http';
               try {
-                const r = await fetch(address, {credentials: isExternal ? 'omit' : 'include'});
+                const ctl = (typeof AbortController !== 'undefined')
+                    ? new AbortController() : null;
+                  const timer = ctl
+                    ? setTimeout(() => ctl.abort(), 4000) : null;
+                  let r;
+                  try {
+                    r = await fetch(address, {
+                      credentials: isExternal ? 'omit' : 'include',
+                      signal: ctl ? ctl.signal : undefined,
+                    });
+                  } finally {
+                    if (timer) clearTimeout(timer);
+                  }
                 if (!r.ok) throw new Error('http');
                 const blob = await r.blob();
                 stage = 'type';
@@ -10933,6 +11581,22 @@ const _extractCardsJs = r"""
                 // the placeholder guard now.
                 if (!blob || blob.size < 500 || blob.size > 600000) {
                   throw new Error('size');
+                }
+                // Small JPEG/PNG/WebP: stash raw bytes
+                // directly, skipping decode + canvas
+                // re-encode per card (huaduys 63 posters
+                // queued on that, Chen 2026-12-31).
+                if (blob.size <= 180000 &&
+                    /image\/(jpeg|png|webp)/.test(blobType)) {
+                  const buf = new Uint8Array(
+                    await blob.arrayBuffer());
+                  let bin = '';
+                  for (let i = 0; i < buf.length; i += 32768) {
+                    bin += String.fromCharCode.apply(
+                      null, buf.subarray(i, i + 32768));
+                  }
+                  stash[cover] = {data: btoa(bin), src: address};
+                  return;
                 }
                 stage = 'bitmap';
                 const decoded = await decodePosterBlob(blob);
@@ -11009,14 +11673,54 @@ const _extractCardsJs = r"""
       posterDiag = {error: String((e && e.name) || 'error')};
     }
   }
+  const renderedWorks = new Set(
+    [...document.querySelectorAll(
+      'a[href*="/movie/detail/"], a[href*="/videos/"], ' +
+      'a[href*="/video/"], a[href*="/title/"]')]
+      .map(a => a.href.split('#')[0])).size;
+  // Visible tick-box widget (Turnstile embedded in the site
+  // page, not a Cloudflare interstitial): xo/javrate gate the
+  // catalog behind it with a normal page title and no
+  // #challenge-form, so the old detection read challenge=false,
+  // burned the empty-poll budget and seed-reloaded the box
+  // away before it could be ticked (Android TV, Chen
+  // 2027-01-01). Visibility+size keep hidden login/search
+  // widgets from counting; readable works still win in Dart.
+  // Android TV WebView can report the widget iframe at a
+  // small/zero size until it settles, and some pages name the
+  // box only by its label text; the 50x20 gate missed those
+  // and the catalog sat masked on 正在載入目錄 with the
+  // tick-box never revealed (javrate/xo, Chen 2027-01-01
+  // evening, after the first widget fix). Readable works
+  // still win in Dart, so a wider net here only reveals a
+  // page that yielded no catalog anyway.
+  const challengeText = /驗證您是人類|確認您是人類|verify you are human|checking your browser/i
+    .test((document.body && document.body.innerText || '').slice(0, 4000));
+  const challengeWidget = challengeText || [
+    ...document.querySelectorAll(
+      '.cf-turnstile, [class*="cf-turnstile"], [id*="cf-turnstile"], ' +
+      'iframe[src*="challenges.cloudflare.com"], ' +
+      'iframe[src*="turnstile"], #challenge-form iframe, ' +
+      '[id*="turnstile"] iframe, .cf-challenge, ' +
+      '#cf-challenge-running, #challenge-running')
+  ].some(el => {
+    const r = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return r.width >= 10 && r.height >= 10 &&
+      style.display !== 'none' && style.visibility !== 'hidden';
+  });
   return JSON.stringify({
     // A rendered catalog with readable works is not a challenge
     // even when the page also embeds a turnstile widget (login/
     // search captcha): that widget kept a source waiting over a
     // fully loaded page (Chen 2026-12-21 screenshot).
     challenge: document.title.includes('Just a moment') ||
-      (!!document.querySelector('#challenge-form, .cf-turnstile') &&
-        cardsOut.length === 0),
+      (!!document.querySelector('#challenge-form') &&
+        cardsOut.length === 0 && renderedWorks < 3) ||
+      (challengeWidget && cardsOut.length < 3),
+    challengeWidget: challengeWidget && cardsOut.length < 3,
+    readyState: document.readyState,
+    renderedWorks,
     url: location.href,
     title: document.title,
     // Merged unique works on GetAV/5lxtv (see dedupe above):
@@ -11669,7 +12373,7 @@ const _extractStreamJs = r"""
     if (u.hostname !== location.hostname &&
         reg(u.hostname) !== reg(location.hostname) &&
         !huaduysMirror) return;
-    if (/\/(vod\/play\/id\/\d+|vodplay\/\d+|play\/\d+-\d+-\d+\.html)/i
+    if (/\/(vod\/play\/id\/\d+|vodplay\/\d+|play\/\d+-\d+-\d+\.html|watch\/\d+-\d+-\d+\.html)/i
         .test(u.pathname) ||
         /[?&]m=vod-play-id-\d+/i.test(u.search)) {
       // huaduys detail pages also carry related/熱門 play anchors
@@ -12299,12 +13003,20 @@ VerificationSearchDecision verificationSearchDecision({
 /// detail shape, so other sources (Jable included) are
 /// untouched.
 bool verificationDetailNeedsWebView(String sourceId, Object error) {
+  // 劇兔 (xykk): the bundled preset still speaks the old
+  // xykk.tv shapes (/album//play/) gitube.tv does not serve,
+  // so any native detail failure falls back to the WebView
+  // detail parse in the verified session (Chen 2026-12-30:
+  // playback could not play normally).
+  if (sourceId == 'xykk') return true;
   if (sourceId != 'gimyai' && sourceId != 'huangguo-video') {
     return false;
   }
   final message = '$error';
   return message.contains('瀏覽器驗證') ||
       message.contains('浏览器验证') ||
+      message.contains('人機驗證') ||
+      message.contains('CF_CHALLENGE') ||
       RegExp(r'HTTP 403\b').hasMatch(message) ||
       message.contains('Just a moment');
 }
@@ -12324,7 +13036,37 @@ bool verificationDetailNeedsWebView(String sourceId, Object error) {
 /// already worked this way; Jable keeps the local
 /// detail its verified path is built on.
 bool verificationDetailUsesRealRepository(String sourceId) =>
-    sourceId == 'gimyai' || sourceId == 'huangguo-video';
+    sourceId == 'gimyai' || sourceId == 'huangguo-video' || sourceId == 'xykk';
+
+/// 劇兔 detail goes straight to the WebView parse, never the
+/// native core first (Chen 2026-12-30: detail loading slow,
+/// sometimes enters). The bundled preset still fetches the
+/// old /album/{code}.html shape gitube.tv does not serve, so
+/// every native attempt burned its full multi-domain budget
+/// (gitube challenge/404, then the xykk.tv redirect refusal —
+/// up to ~14s) before the WebView fallback even started.
+/// The verified-session /title/ parse is the only working
+/// detail path, so it is also the first one.
+bool verificationDetailSkipsNative(String sourceId) => sourceId == 'xykk';
+
+/// Detail-mode extraction cadence. The shared 2s verify poll
+/// left a rendered detail page waiting up to 2s between
+/// extractions; detail mode polls at catalog speed instead.
+/// The empty-poll bound scales with it so the total shell
+/// wait stays comparable (~60s at 2s, ~31s at 350ms with
+/// onPageFinished also extracting immediately). Jable joined
+/// the 350ms cadence 2027-01-01: on Android TV its catalog
+/// sat on 正在載入目錄 long after rendering because entry
+/// only re-extracted every 2s (and Android's onPageFinished
+/// fires late); the busy guard still prevents overlapping
+/// extractions, and Jable categories/panels are untouched.
+Duration verificationDetailPollInterval({
+  required bool detailMode,
+  String sourceId = '',
+}) => const Duration(milliseconds: 350);
+
+int verificationDetailEmptyPollLimit({required bool detailMode}) =>
+    detailMode ? 90 : 30;
 
 /// Ordered same-episode gimyai play-page lines for automatic
 /// switching (Chen #2993: 詳情不顯示選播放線路，失敗自動切下一
@@ -12335,7 +13077,9 @@ bool verificationDetailUsesRealRepository(String sourceId) =>
 List<String> verificationGimyaiPlayLineUrls(String primary, Object? variants) {
   bool valid(String url) =>
       url.startsWith('https://gimyai.tw/play/') ||
-      url.startsWith('https://gimyai.tw/detail/');
+      url.startsWith('https://gimyai.tw/detail/') ||
+      url.startsWith('https://gitube.tv/watch/') ||
+      url.startsWith('https://gitube.tv/title/');
   final urls = <String>[];
   void add(String raw) {
     var url = raw.trim();
@@ -12402,11 +13146,13 @@ const verificationGimyaiDetailExtractScript = r"""
     });
     if (episodes.length) lines.push({label: label, episodes: episodes});
   });
-  if (!lines.length) {
+  if (!lines.some(l => l.episodes.some(e =>
+      e.url.includes('/watch/') || e.url.includes('/play/')))) {
+    lines.length = 0;
     // Template drift: every play anchor of this page as one line;
     // Dart still binds each anchor to this work's numeric id.
     const episodes = [];
-    document.querySelectorAll('a[href*="/play/"]').forEach(a => {
+    document.querySelectorAll('a[href*="/play/"], a[href*="/watch/"]').forEach(a => {
       episodes.push({label: text(a), url: a.href});
     });
     if (episodes.length) lines.push({label: '', episodes: episodes});
@@ -12700,11 +13446,34 @@ bool verificationGimyaiTitleMatches(String cardTitle, String detailTitle) {
   final card = _gimyTitleIdentityKey(cardTitle);
   final detail = _gimyTitleIdentityKey(detailTitle);
   if (card.isEmpty || detail.isEmpty || card == detail) return true;
-  for (final segment in cardTitle.split(RegExp(r'[/／]'))) {
-    if (_gimyTitleIdentityKey(segment) == detail) return true;
+  // Known alias table: the card displays the canonical name
+  // （信號2) while the detail page carries a site alias
+  // （第二個訊號/訊號2) — one work, not a spliced card (Chen
+  // 2027-01-01: gimyai 信號2 identity-mismatch). A wholly
+  // different title still mismatches below.
+  if (knownTitleSameWork(cardTitle, detailTitle)) return true;
+  // gitube cards concatenate aliases with a space and a year
+  // (哈利·波特與魔法石2026 哈利波特：神祕的魔法石 / 第二個訊號
+  // 信號2) while the detail page carries one alias only. The
+  // episode anchors already bind the work id; a contained
+  // alias of meaningful length proves the same work, and a
+  // wholly different title still mismatches (Chen 2026-12-31:
+  // both titles failed detail as no-episodes).
+  if (detail.runes.length >= 3 && card.contains(detail)) return true;
+  if (card.runes.length >= 3 && detail.contains(card)) return true;
+  for (final segment in cardTitle.split(RegExp(r'[/／\s]+'))) {
+    final key = _gimyTitleIdentityKey(segment);
+    if (key.runes.length >= 3 &&
+        (key == detail || detail.contains(key) || key.contains(detail))) {
+      return true;
+    }
   }
-  for (final segment in detailTitle.split(RegExp(r'[/／]'))) {
-    if (_gimyTitleIdentityKey(segment) == card) return true;
+  for (final segment in detailTitle.split(RegExp(r'[/／\s]+'))) {
+    final key = _gimyTitleIdentityKey(segment);
+    if (key.runes.length >= 3 &&
+        (key == card || card.contains(key) || key.contains(card))) {
+      return true;
+    }
   }
   return false;
 }
@@ -12728,18 +13497,30 @@ VerificationWebDetail? verificationGimyaiWebDetail(
   // Saved records may carry the card path (detail/123.html)
   // instead of the bare numeric id; both bind to the same work.
   final idMatch = RegExp(
-    r'^(?:detail/)?([0-9]{1,12})(?:\.html)?$',
+    r'^(?:detail/|title/)?([0-9]{1,12})(?:\.html)?$',
   ).firstMatch(fallback.sourceId.trim());
   if (idMatch == null) return null;
   final id = idMatch.group(1)!;
   final pageUri = Uri.tryParse('${data['url'] ?? ''}');
-  if (pageUri == null ||
-      !(pageUri.host == 'gimyai.tw' || pageUri.host.endsWith('.gimyai.tw')) ||
-      pageUri.path != '/detail/$id.html') {
-    return null;
-  }
+  // gimyai /detail/{id}.html + /play/…; 劇兔 (gitube, same
+  // theme) /title/{id}.html + /watch/… (Chen 2026-12-30).
+  final gitube = fallback.source == 'xykk';
+  bool hostOk(String host) => gitube
+      ? host == 'gitube.tv' || host.endsWith('.gitube.tv')
+      : host == 'gimyai.tw' || host.endsWith('.gimyai.tw');
+  if (pageUri == null || !hostOk(pageUri.host)) return null;
+  // gitube may redirect /title/{id}.html to a slug variant;
+  // identity is still bound below by every episode anchor
+  // carrying this work's id, so any /title/ path may parse
+  // (Chen 2026-12-31: some titles never entered detail).
+  final pathOk = gitube
+      ? pageUri.path.startsWith('/title/')
+      : pageUri.path == '/detail/$id.html';
+  if (!pathOk) return null;
   final playPattern = RegExp(
-    r'^/play/([0-9]{1,12})-([0-9]{1,3})-([0-9]{1,5})\.html$',
+    gitube
+        ? r'^/watch/([0-9]{1,12})-([0-9]{1,3})-([0-9]{1,5})\.html$'
+        : r'^/play/([0-9]{1,12})-([0-9]{1,3})-([0-9]{1,5})\.html$',
   );
   // sid/nid ride in the play address itself
   // (/play/{id}-{sid}-{nid}.html): sid is the playback line,
@@ -12767,13 +13548,13 @@ VerificationWebDetail? verificationGimyaiWebDetail(
       if (rawEpisode is! Map) continue;
       final url = '${rawEpisode['url'] ?? ''}'.trim();
       final uri = Uri.tryParse(url);
-      if (uri == null ||
-          !(uri.host == 'gimyai.tw' || uri.host.endsWith('.gimyai.tw'))) {
+      if (uri == null || !hostOk(uri.host)) {
         continue;
       }
       final match = playPattern.firstMatch(uri.path);
       if (match == null || match.group(1) != id || !seen.add(url)) continue;
       final episodeLabel = _gimyClean(rawEpisode['label']);
+      if (isTrailerEpisodeLabel(episodeLabel)) continue;
       episodes.add((
         label: episodeLabel,
         url: url,
@@ -13023,11 +13804,13 @@ VerificationWebDetail? verificationGimyaiWebDetail(
     ]);
   }
   if (entries.isEmpty) return null;
-  final pageUrl = 'https://gimyai.tw/detail/$id.html';
+  final pageUrl = gitube
+      ? 'https://gitube.tv/title/$id.html'
+      : 'https://gimyai.tw/detail/$id.html';
   final episodes = <Episode>[
     for (var i = 0; i < entries.length; i++)
       Episode({
-        'id': 'gimyai:$id:${i + 1}',
+        'id': '${fallback.source}:$id:${i + 1}',
         'title': entries[i].label.isEmpty ? '第${i + 1}集' : entries[i].label,
         'currentEpisode': i + 1,
         'pageUrl': entries[i].url,
@@ -13040,7 +13823,7 @@ VerificationWebDetail? verificationGimyaiWebDetail(
   var title = _gimyClean(data['title'])
       .replaceAll(
         RegExp(
-          r'\s*(?:線上看|在线看)?\s*[-|—_]\s*(?:Gimy.*|gimyai.*|劇迷.*)$',
+          r'\s*(?:線上看|在线看)?\s*[-|—_]\s*(?:Gimy.*|gimyai.*|劇迷.*|Gitube.*|劇兔.*|剧兔.*)$',
           caseSensitive: false,
         ),
         '',
@@ -13054,9 +13837,24 @@ VerificationWebDetail? verificationGimyaiWebDetail(
   // work's id, Chen 《快樂老家第二季》 -> 《東張西望》粵語)
   // would still display the wrong work. A real title mismatch
   // keeps waiting/fails formally, never shows the other work.
-  if (!verificationGimyaiTitleMatches(fallback.title, title)) {
+  // 劇兔 card display keeps the canonical latter alias while
+  // the detail page may carry only the former alias
+  // （哈利波特：神祕的魔法石 vs 哈利·波特與魔法石2026, 信號2 vs
+  // 第二個訊號): identity matches against the site's original
+  // concatenated name too, and the canonical card title is
+  // what displays (Chen 2026-12-31: title fixed, detail broke).
+  final aliasPairMatches =
+      gitube &&
+      verificationAliasCardTitle('$title ${fallback.title}') ==
+          fallback.title &&
+      title != fallback.title;
+  if (!verificationGimyaiTitleMatches(fallback.title, title) &&
+      !aliasPairMatches &&
+      (fallback.originalTitle.isEmpty ||
+          !verificationGimyaiTitleMatches(fallback.originalTitle, title))) {
     return null;
   }
+  if (gitube && fallback.title.isNotEmpty) title = fallback.title;
   final covers = <String>[
     for (final raw in (data['covers'] as List? ?? const []))
       if (_gimyCoverUsable('${raw ?? ''}'.trim())) '${raw ?? ''}'.trim(),
@@ -13083,7 +13881,11 @@ VerificationWebDetail? verificationGimyaiWebDetail(
       for (final raw in (rawRow['names'] as List? ?? const []))
         if (_gimyClean(raw).isNotEmpty) _gimyClean(raw),
     ];
-    if (key.startsWith('主演') || key.startsWith('演員') || key.startsWith('演员')) {
+    if (key.startsWith('主演') ||
+        key.startsWith('演員') ||
+        key.startsWith('演员') ||
+        key.startsWith('明星') ||
+        key.startsWith('卡司')) {
       // Anchored names first; a plain-text 主演 row （主演：甲、乙
       // with no actor links) is still the site cast — reading
       // only anchors left those details with no 主演陣容.
@@ -13130,8 +13932,8 @@ VerificationWebDetail? verificationGimyaiWebDetail(
   }
   final description = _gimyClean(data['description']);
   final drama = Drama(
-    id: fallback.id.isNotEmpty ? fallback.id : 'gimyai:$id',
-    source: 'gimyai',
+    id: fallback.id.isNotEmpty ? fallback.id : '${fallback.source}:$id',
+    source: fallback.source,
     sourceId: id,
     title: title,
     description: description.isNotEmpty ? description : fallback.description,
@@ -13149,12 +13951,13 @@ VerificationWebDetail? verificationGimyaiWebDetail(
   );
   final candidates = <Drama>[];
   final seenCards = <String>{};
-  final detailPattern = RegExp(r'^/detail/([0-9]{1,12})\.html$');
+  final detailPattern = RegExp(
+    gitube ? r'^/title/([0-9]{1,12})\.html$' : r'^/detail/([0-9]{1,12})\.html$',
+  );
   for (final rawCard in (data['cards'] as List? ?? const [])) {
     if (rawCard is! Map) continue;
     final uri = Uri.tryParse('${rawCard['url'] ?? ''}'.trim());
-    if (uri == null ||
-        !(uri.host == 'gimyai.tw' || uri.host.endsWith('.gimyai.tw'))) {
+    if (uri == null || !hostOk(uri.host)) {
       continue;
     }
     final match = detailPattern.firstMatch(uri.path);
@@ -13172,8 +13975,8 @@ VerificationWebDetail? verificationGimyaiWebDetail(
     ).firstMatch(remark);
     candidates.add(
       Drama(
-        id: 'gimyai:${match.group(1)}',
-        source: 'gimyai',
+        id: '${fallback.source}:${match.group(1)}',
+        source: fallback.source,
         sourceId: match.group(1)!,
         title: cardTitle,
         cover: cardCovers.isNotEmpty ? cardCovers.first : '',
@@ -14009,6 +14812,54 @@ class _JavrateHlsProxy {
   final VerificationJavrateAuthSession? _session;
   HttpServer? _server;
   String _token = '';
+  int _port = 0;
+  bool _closed = false;
+  bool _restarting = false;
+  Timer? _watchdog;
+  int _requests = 0;
+
+  /// Active loopback reachability probe for the watchdog:
+  /// a bare TCP connect that the server answers by
+  /// accepting (the request handler never runs for a
+  /// connect-then-close). Failure means mpv would get
+  /// "Could not connect" too, so rebind in place.
+  Future<void> _probeAlive() async {
+    if (_closed || _restarting || _port == 0) return;
+    Socket? socket;
+    try {
+      socket = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        _port,
+        timeout: const Duration(milliseconds: 500),
+      );
+      socket.destroy();
+      return;
+    } catch (_) {
+      socket?.destroy();
+    }
+    if (_closed || _restarting) return;
+    _restarting = true;
+    DiaryService.add(
+      '[VerifyResolve] javrate-chain stage=segment-proxy '
+      'result=unreachable-restarting requests=$_requests',
+    );
+    final stale = _server;
+    _server = null;
+    try {
+      await stale?.close(force: true);
+    } catch (_) {}
+    try {
+      await _bind(_port);
+    } catch (error) {
+      DiaryService.add(
+        '[VerifyResolve] javrate-chain stage=segment-proxy '
+        'result=rebind-failed error=${error.runtimeType} '
+        'requests=$_requests',
+      );
+    } finally {
+      _restarting = false;
+    }
+  }
 
   /// Fallback jar when no renewal session exists: still
   /// per-host, seeded only for the playlist host — the old
@@ -14016,7 +14867,7 @@ class _JavrateHlsProxy {
   /// upstream host the playlist named.
   final Map<String, String> _cookiesByHost = {};
 
-  String get _base => 'http://127.0.0.1:${_server!.port}/$_token';
+  String get _base => 'http://127.0.0.1:$_port/$_token';
 
   String _proxyUrlFor(String absoluteUrl) =>
       '$_base/p?u=${base64Url.encode(utf8.encode(absoluteUrl))}';
@@ -14033,8 +14884,36 @@ class _JavrateHlsProxy {
         (_) =>
             'abcdefghijklmnopqrstuvwxyz0123456789'[Random.secure().nextInt(36)],
       ).join();
-      _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      _server!.listen(_handle, onError: (_) {});
+      await _bind(0);
+      // mpv played ~1s then could not connect (Chen log
+      // 2026-12-31): the loopback server died mid-playback
+      // with no log line. The first watchdog only reacted
+      // when the server stream reported error/done, but
+      // Chen log 2027-01-01 shows it dying silently again
+      // (~4s in, video params already up, no server-error /
+      // server-done / restarting line): the server object
+      // stayed non-null while nothing accepted connections.
+      // Probe the loopback port actively every second; an
+      // unreachable port force-closes the stale server and
+      // rebinds the same port and token so mpv's addresses
+      // keep working. Every death/restart is logged.
+      _watchdog = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (_closed || _restarting) return;
+        if (_server == null) {
+          DiaryService.add(
+            '[VerifyResolve] javrate-chain stage=segment-proxy '
+            'result=restarting requests=$_requests',
+          );
+          _restarting = true;
+          unawaited(
+            _bind(_port).catchError((_) {}).whenComplete(() {
+              _restarting = false;
+            }),
+          );
+          return;
+        }
+        unawaited(_probeAlive());
+      });
       return _proxyUrlFor(playlistUrl);
     } catch (_) {
       await close();
@@ -14042,7 +14921,68 @@ class _JavrateHlsProxy {
     }
   }
 
+  Future<void> _bind(int port) async {
+    final server = await HttpServer.bind(
+      InternetAddress.loopbackIPv4,
+      port,
+      shared: true,
+    );
+    server.idleTimeout = const Duration(minutes: 5);
+    _server = server;
+    _port = server.port;
+    server.listen(
+      _handle,
+      onError: (Object error) {
+        DiaryService.add(
+          '[VerifyResolve] javrate-chain stage=segment-proxy '
+          'result=server-error error=${error.runtimeType} '
+          'requests=$_requests',
+        );
+        if (identical(_server, server)) _server = null;
+      },
+      onDone: () {
+        if (!_closed && identical(_server, server)) {
+          DiaryService.add(
+            '[VerifyResolve] javrate-chain stage=segment-proxy '
+            'result=server-done requests=$_requests',
+          );
+          _server = null;
+        }
+      },
+    );
+  }
+
+  /// Fetch the proxied playlist once through loopback so a
+  /// proxy mpv cannot connect to is caught here, where the
+  /// direct stream is still an option.
+  Future<bool> verify(String proxyUrl) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+    try {
+      final request = await client
+          .getUrl(Uri.parse(proxyUrl))
+          .timeout(const Duration(seconds: 5));
+      final response = await request.close().timeout(
+        const Duration(seconds: 5),
+      );
+      await response.drain<void>().timeout(const Duration(seconds: 5));
+      return response.statusCode >= 200 && response.statusCode < 300;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<void> close() async {
+    if (!_closed && _requests > 0) {
+      DiaryService.add(
+        '[VerifyResolve] javrate-chain stage=segment-proxy '
+        'result=closed requests=$_requests',
+      );
+    }
+    _closed = true;
+    _watchdog?.cancel();
+    _watchdog = null;
     final server = _server;
     _server = null;
     try {
@@ -14081,6 +15021,7 @@ class _JavrateHlsProxy {
   }
 
   Future<void> _handle(dynamic request) async {
+    _requests++;
     try {
       final uri = request.uri as Uri;
       if (!uri.path.startsWith('/$_token/')) {
@@ -14200,7 +15141,15 @@ class _JavrateHlsProxy {
           client.close(force: true);
         }
       }
-    } catch (_) {
+    } catch (error) {
+      // Never silent: a handler failure class in the log is
+      // what separates an upstream refusal from a dying
+      // loopback server (Chen logs 2026-12-31/2027-01-01).
+      DiaryService.add(
+        '[VerifyResolve] javrate-chain stage=segment-proxy '
+        'result=handler-error error=${error.runtimeType} '
+        'requests=$_requests',
+      );
       try {
         request.response.statusCode = HttpStatus.badGateway;
         await request.response.close();
@@ -14238,10 +15187,38 @@ class _HumanVerificationCatalogViewState
   bool _detailResolved = false;
   int _detailEmptyPolls = 0;
   int _detailHijackReloads = 0;
+  int _detailHijackGracePolls = 0;
   // Bounded catalog-entry wait: consecutive polls where the page
   // loaded without a challenge but yielded no readable works.
   // Reset by a challenge (user still verifying) or by entering.
   int _catalogEmptyPolls = 0;
+  int _catalogChallengeEmptyPolls = 0;
+  int _catalogChallengeReloads = 0;
+  // Revealed-verification latch: once a genuine challenge is
+  // uncovered for the user, a flickering challenge flag must
+  // not re-mask it before the tick-box can be ticked
+  // (xo/javrate Android TV, Chen 2027-01-01). Released by
+  // entering the catalog or by a sustained challenge-free
+  // empty page (see verificationChallengeHold).
+  bool _challengeLatched = false;
+  int _challengeClearPolls = 0;
+  // A genuine challenge was revealed this entry and rounds
+  // of it that cleared with no readable works (javrate/xo
+  // verification loop, Chen 2027-01-01): drives the long
+  // post-verification empty budget and the no-seed-reload
+  // rule in verificationSeedReloadAllowed.
+  bool _challengeSeenThisEntry = false;
+  int _challengeRounds = 0;
+  // Post-verification listing navigation already tried this
+  // entry (javrate/xo homepage stays workless after ticking).
+  bool _postChallengeNavDone = false;
+  bool _srcdocDecisionLogged = false;
+  // Consecutive entry polls stuck masked (page never ready /
+  // extraction answering null): bounded, then the page is
+  // revealed for the user instead of loading forever.
+  int _catalogLoadingPolls = 0;
+  bool _catalogStuckRevealed = false;
+  bool _catalogEntryBusy = false;
   bool _catalogEntryFailed = false;
   // onCatalogEntered fires at most once per view instance, even
   // when entry passes through both _maybeEnterCatalog and a
@@ -14449,6 +15426,44 @@ class _HumanVerificationCatalogViewState
     'xo' => _xoPanelPick == null ? 0 : 1,
     _ => _panelPick == null ? 0 : 1,
   };
+
+  /// Named active panel pick for the 已選篩選 row/panel header
+  /// (Chen 2027-01-01): verification panels previously showed
+  /// no selected state at all (every chip selected:false).
+  List<String> get _activeFilterLabels {
+    if (widget.sourceId == 'ppnix') {
+      final selection =
+          _ppnixSelection[_selectedCategory == '電視劇' ? 'tv' : 'movie']!;
+      String label(String group, String value) {
+        final context = _selectedCategory == '電視劇' ? 'tv' : 'movie';
+        for (final (name, options)
+            in _ppnixFilters[context] ??
+                const <(String, List<PpnixFilterOption>)>[]) {
+          if (name != group) continue;
+          for (final option in options) {
+            if (option.value == value) return option.label;
+          }
+        }
+        return value;
+      }
+
+      return [
+        if (selection.genre.isNotEmpty) '類型：${label('類型', selection.genre)}',
+        if (selection.country.isNotEmpty)
+          '國家：${label('國家', selection.country)}',
+        if (selection.year.isNotEmpty) '年代：${label('年代', selection.year)}',
+        if (selection.sort.isNotEmpty) '排序：${label('排序', selection.sort)}',
+      ];
+    }
+    final pick = widget.sourceId == 'xo' ? _xoPanelPick : _panelPick;
+    return [if (pick != null) '篩選：${pick.name}'];
+  }
+
+  bool _isPanelOptionSelected(HumanVerificationCategory option) {
+    final pick = widget.sourceId == 'xo' ? _xoPanelPick : _panelPick;
+    return pick != null && pick.name == option.name && pick.url == option.url;
+  }
+
   // Latest catalog navigation requested while busy (header search /
   // chip tap during a load): queued, never silently dropped.
   ({String url, String label})? _pendingCatalogNav;
@@ -14496,6 +15511,101 @@ class _HumanVerificationCatalogViewState
   // failed/unknown count is not refetched on every repaint
   // (the Go negative cache bounds it across views).
   final Set<String> _ppnixCountRequested = {};
+  final Set<String> _xykkCountRequested = {};
+
+  void _scheduleEpisodeCounts() {
+    _schedulePpnixEpisodeCounts();
+    _scheduleXykkEpisodeCounts();
+  }
+
+  /// 劇兔 first-paint badges: labels like 已完結/全集 state no
+  /// number, so those cards only healed after a detail visit
+  /// (Chen 2027-01-01). Prove unknown counts in the background
+  /// inside the verified WebView and publish each proven count
+  /// so the badge repaints in place; bounded per schedule,
+  /// already-proven cards never re-asked, failure leaves the
+  /// badge unknown (requested marks clear so a later category
+  /// switch can retry once the session is ready).
+  void _scheduleXykkEpisodeCounts() {
+    if (widget.sourceId != 'xykk' ||
+        !_verified ||
+        (_controller == null && _winController == null)) {
+      return;
+    }
+    final updates = widget.repository.catalogUpdates;
+    final pending = <String, VerificationCard>{};
+    for (final card in _cards) {
+      if (pending.length >= 24) break;
+      final drama = verificationCardDrama(widget.config, card);
+      if (drama.episodes > 0 ||
+          !RegExp(r'^\d{1,12}$').hasMatch(drama.sourceId) ||
+          _xykkCountRequested.contains(drama.sourceId) ||
+          pending.containsKey(drama.sourceId)) {
+        continue;
+      }
+      if (!identical(
+        verificationCardWithProvenEpisodeCount(widget.config, card, updates),
+        card,
+      )) {
+        continue;
+      }
+      pending[drama.sourceId] = card;
+    }
+    if (pending.isEmpty) return;
+    _xykkCountRequested.addAll(pending.keys);
+    unawaited(() async {
+      Map<String, int> counts = {};
+      try {
+        await _runJs(
+          verificationXykkCountsFetchScript(pending.keys.toList()),
+          timeout: const Duration(seconds: 5),
+        );
+        for (var poll = 0; poll < 60; poll++) {
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          if (!mounted) return;
+          final raw = await _runJs(
+            'window.__dtvXykkCountsResult',
+            timeout: const Duration(seconds: 5),
+          );
+          if (raw != null && '$raw'.isNotEmpty && '$raw' != 'null') {
+            counts = verificationXykkCountsFromResult(
+              '$raw'.startsWith('"') ? jsonDecode('$raw') : raw,
+            );
+            break;
+          }
+        }
+      } catch (_) {
+        _xykkCountRequested.removeAll(pending.keys);
+        return;
+      }
+      if (counts.isEmpty) {
+        _xykkCountRequested.removeAll(pending.keys);
+        return;
+      }
+      var proven = 0;
+      for (final entry in counts.entries) {
+        final card = pending[entry.key];
+        if (card == null) continue;
+        proven++;
+        final drama = verificationCardDrama(widget.config, card);
+        updates.publish(
+          Drama(
+            id: drama.id,
+            source: 'xykk',
+            sourceId: drama.sourceId,
+            title: drama.title,
+            cover: drama.cover,
+            episodes: entry.value,
+            badge: '共${entry.value}集',
+          ),
+        );
+      }
+      DiaryService.add(
+        '[VerifyCatalog] source=xykk episode-counts '
+        'requested=${pending.length} proven=$proven',
+      );
+    }());
+  }
 
   /// ppnix first-paint episode badges: single-source ppnix
   /// browses the WebView catalog, which never runs the native
@@ -14589,6 +15699,11 @@ class _HumanVerificationCatalogViewState
       final detail = widget.config.detailUrl(detailDrama.sourceId);
       if (verificationIsSourceUrl(widget.config, detail)) return detail;
     }
+    // GetAV entry loads the selected category directly: the
+    // landing page first only added a full page load before
+    // the category auto-load discarded it (Chen 2027-01-01
+    // Android TV log: landing ~2s, then category ~5s).
+    if (widget.sourceId == 'getav') return _selectedListingUrl();
     return _activeSeedUrl;
   }
 
@@ -14623,7 +15738,10 @@ class _HumanVerificationCatalogViewState
     );
     switch (next.action) {
       case VerificationMirrorAction.reloadSame:
-        setState(() => _status = '已攔截廣告跳轉，正在重新載入驗證頁…');
+        setState(() {
+          _showWebView = false;
+          _status = '正在載入…';
+        });
         await _stopLoading();
         await _loadUrl(_activeSeedUrl);
       case VerificationMirrorAction.advance:
@@ -14664,7 +15782,9 @@ class _HumanVerificationCatalogViewState
       _status = '目前版本不包含此站源';
       return;
     }
-    if (widget.sourceId == 'ppnix' || widget.sourceId == '5lxtv') {
+    if (widget.sourceId == 'ppnix' ||
+        widget.sourceId == '5lxtv' ||
+        widget.sourceId == 'xykk') {
       widget.repository.catalogUpdates.addListener(_provenCountChanged);
     }
     HardwareKeyboard.instance.addHandler(_mouseModeHardwareKey);
@@ -14723,7 +15843,7 @@ class _HumanVerificationCatalogViewState
       _cards = widget.debugInitialCards!;
       _status = '';
       _hasMore = false;
-      _schedulePpnixEpisodeCounts();
+      _scheduleEpisodeCounts();
       return;
     }
     // Windows WebView2 shows a plain grey surface while the first page
@@ -14738,35 +15858,55 @@ class _HumanVerificationCatalogViewState
         });
       }
     });
-    _verifyPoll = Timer.periodic(const Duration(seconds: 2), (_) {
-      // Play mode too: if the page-finished callback is missed (load
-      // completed before the listener attached, hijack, slow embed),
-      // resolution must still start instead of leaving the site
-      // homepage on screen with no resolve attempt (Chen 2026-12-20
-      // log: preload failed, then no VerifyResolve at all).
-      if (!_verified && !_busy) {
-        unawaited(_maybeEnterCatalog());
-      }
-    });
+    _verifyPoll = Timer.periodic(
+      verificationDetailPollInterval(
+        detailMode: widget.initialDetailDrama != null,
+        sourceId: widget.sourceId,
+      ),
+      (_) {
+        // Play mode too: if the page-finished callback is missed (load
+        // completed before the listener attached, hijack, slow embed),
+        // resolution must still start instead of leaving the site
+        // homepage on screen with no resolve attempt (Chen 2026-12-20
+        // log: preload failed, then no VerifyResolve at all).
+        if (!_verified && !_busy) {
+          unawaited(_maybeEnterCatalog());
+        }
+      },
+    );
     if (Platform.isWindows) {
       unawaited(_initWindows());
     } else {
       _controller = WebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
-        // iOS javrate/xo: WKWebView's native identity
-        // (null), never the Windows-Chrome string the Chromium
-        // engines present coherently — see
-        // verificationWebViewUserAgent. Jable and all other
-        // sources/platforms keep the exact previous UA.
+        // javrate/xo on iOS/Android: the system WebView's
+        // native identity (null), never the Windows-Chrome
+        // string — see verificationWebViewUserAgent. Jable
+        // and all other sources keep the exact previous UA.
         ..setUserAgent(
           verificationWebViewUserAgent(
             sourceId: widget.sourceId,
             isIOS: Platform.isIOS,
+            isAndroid: Platform.isAndroid,
           ),
         )
         ..setNavigationDelegate(
           NavigationDelegate(
             onNavigationRequest: (request) {
+              // One diagnostic line per entry: did Turnstile's
+              // srcdoc subframe reach the delegate, and was it
+              // allowed? (javrate/xo Android TV 驗證失敗判別;
+              // shape only, no URL beyond the scheme name.)
+              if (request.url == 'about:srcdoc' &&
+                  !_srcdocDecisionLogged) {
+                _srcdocDecisionLogged = true;
+                DiaryService.add(
+                  '[VerifyCatalog] source=${widget.sourceId} '
+                  'stage=challenge-srcdoc '
+                  'mainFrame=${request.isMainFrame} '
+                  'allowed=${!request.isMainFrame && verificationNativeIdentitySources.contains(widget.sourceId)}',
+                );
+              }
               // Strict allowlist at all times, including during stream
               // resolution: ad redirects must never load or render.
               // Top level may load only the source host, the
@@ -14776,17 +15916,18 @@ class _HumanVerificationCatalogViewState
                     widget.config,
                     request.url,
                     authorizedEmbedHosts: _embedAuthorization.hosts,
-                    // WKWebView consults this delegate for
-                    // subframes; Turnstile's about:srcdoc widget
-                    // document must load or the human
-                    // verification can never complete on iOS
-                    // (javrate/xo, Chen 2026-12-23).
-                    // Subframe only, reported sources only —
-                    // Jable's answers are unchanged.
+                    // The delegate is consulted for subframes
+                    // on iOS and Android; Turnstile's
+                    // about:srcdoc widget document must load or
+                    // the human verification can never complete
+                    // (javrate/xo iOS 2026-12-23, Android TV
+                    // 2027-01-01: ticked, then 驗證失敗 with no
+                    // works rendered). Subframe only, reported
+                    // sources only — Jable unchanged.
                     allowChallengeSubframeDocuments:
-                        Platform.isIOS &&
+                        (Platform.isIOS || Platform.isAndroid) &&
                         !request.isMainFrame &&
-                        verificationIosChallengeSources.contains(
+                        verificationNativeIdentitySources.contains(
                           widget.sourceId,
                         ),
                   ) ||
@@ -14911,7 +16052,9 @@ class _HumanVerificationCatalogViewState
     _capturedStreamBound = false;
 
     _capturedEmbedLines.clear();
-    if (widget.sourceId == 'ppnix' || widget.sourceId == '5lxtv') {
+    if (widget.sourceId == 'ppnix' ||
+        widget.sourceId == '5lxtv' ||
+        widget.sourceId == 'xykk') {
       widget.repository.catalogUpdates.removeListener(_provenCountChanged);
     }
     _loadTimer?.cancel();
@@ -15652,7 +16795,12 @@ class _HumanVerificationCatalogViewState
                 : const {},
             sourceHost: verificationSourceHost(widget.config),
           );
-    final deltaMs = capturedAtMs - _playStartedAtMs;
+    // Idle rejections before any play starts have no start
+    // stamp; log -1 instead of the epoch-sized delta that
+    // polluted Chen's 2027-01-01 log.
+    final deltaMs = _playStartedAtMs == 0
+        ? -1
+        : capturedAtMs - _playStartedAtMs;
     final navDeltaMs = _detailNavCompletedAtMs == 0
         ? -1
         : capturedAtMs - _detailNavCompletedAtMs;
@@ -16093,6 +17241,11 @@ class _HumanVerificationCatalogViewState
         tokenScopedPlaceholder: widget.sourceId == 'getav',
       );
       return VerificationCard(
+        // 劇兔: keep the site's concatenated alias name on the
+        // card; verificationCardDrama cleans the display title
+        // and records this raw name as originalTitle for detail
+        // identity. Cleaning here first left originalTitle empty
+        // and detail failed again on +1723 (Chen 2026-12-31).
         verificationCleanCardTitle(rawTitle),
         '${row['url'] ?? ''}',
         covers.isEmpty ? '' : covers.first,
@@ -16123,12 +17276,12 @@ class _HumanVerificationCatalogViewState
       droppedBindingData = drops.droppedData;
       droppedBindingCover = drops.droppedCover;
     }
-    // Poster-harvest discriminator (GetAV): localImg bySlug
+    // Poster-harvest discriminator (GetAV/huaduys): localImg bySlug
     // hits vs cards, and cover drops by identity, separate
     // "RSC shape missed" from "cover filtered" from "cover
     // download rejected" in Chen's log. Counts only; logged
     // once per distinct signature, not per poll.
-    if (widget.sourceId == 'getav') {
+    if (widget.sourceId == 'getav' || widget.sourceId == 'huaduys') {
       final diag = data?['posterDiag'];
       final withCover = cards
           .where((c) => c.cover.isNotEmpty || c.coverData.isNotEmpty)
@@ -16193,7 +17346,9 @@ class _HumanVerificationCatalogViewState
           'error=${diag is Map ? diag['error'] ?? '-' : '-'}';
       if (signature != _lastPosterDiag) {
         _lastPosterDiag = signature;
-        DiaryService.add('[VerifyCatalog] source=getav poster $signature');
+        DiaryService.add(
+          '[VerifyCatalog] source=${widget.sourceId} poster $signature',
+        );
       }
     }
     return cards;
@@ -16237,11 +17392,6 @@ class _HumanVerificationCatalogViewState
     int page,
   ) {
     if (next.isNotEmpty) return true;
-    // Jable pagination is device-verified; do not change its
-    // end判定.
-    if (widget.sourceId == 'jable') {
-      return verificationHasMore(widget.config, itemCount, next);
-    }
     final rows = data?['pages'];
     final currentUrl = '${data?['url'] ?? ''}';
     if (rows is List &&
@@ -16473,6 +17623,37 @@ class _HumanVerificationCatalogViewState
       ],
       _ => site,
     };
+    if (widget.sourceId == 'xykk' &&
+        !_categories.any((c) => c.name == _selectedCategory)) {
+      // Harvest replaced the seed list and the selected chip
+      // (AI短劇) is absent under that exact name: follow the
+      // listing actually on screen by its type id instead of
+      // resolving to the first chip （全部） while AI短劇 works
+      // are showing (Chen 2027-01-01).
+      const typeNames = {
+        '2': '電視劇',
+        '34': '短劇',
+        '32': 'AI短劇',
+        '1': '電影',
+        '4': '動漫',
+        '29': '綜藝',
+        '13': '陸劇',
+        '20': '韓劇',
+        '16': '美劇',
+        '15': '日劇',
+        '14': '台劇',
+        '21': '港劇',
+        '31': '海外劇',
+        '22': '紀錄片',
+      };
+      final typeId = RegExp(
+        r'/(?:browse|filter)/(\d+)(?:[-.]|$)',
+      ).firstMatch(Uri.tryParse(_catalogCurrentUrl)?.path ?? '')?.group(1);
+      final followed = typeNames[typeId];
+      if (followed != null && _categories.any((c) => c.name == followed)) {
+        _selectedCategory = followed;
+      }
+    }
     _selectedCategory = verificationResolveCategory(
       _categories,
       _selectedCategory,
@@ -16573,6 +17754,12 @@ class _HumanVerificationCatalogViewState
           currentYear: DateTime.now().year,
         );
       }
+      if (widget.sourceId == 'xykk') {
+        _filterGroups = verificationGitubeFilterGroups(
+          _selectedCategory,
+          currentYear: DateTime.now().year,
+        );
+      }
       // xo: open NOW on whatever is known (seed skeleton / last
       // harvest) and let the harvest fill the sheet in place.
       // The old flow awaited the harvest before showing
@@ -16647,6 +17834,7 @@ class _HumanVerificationCatalogViewState
                           ],
                         ),
                       ),
+                      ActiveFilterSummary(labels: _activeFilterLabels),
                       if (visibleGroups.isEmpty)
                         const Padding(
                           padding: EdgeInsets.symmetric(
@@ -16665,13 +17853,18 @@ class _HumanVerificationCatalogViewState
                             final visible = collapsedFilterOptions(
                               options,
                               expanded: expandedGroups.contains(group),
+                              selectedIndex: options.indexWhere(
+                                _isPanelOptionSelected,
+                              ),
                             );
                             return Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 const SizedBox(height: 14),
                                 Text(
-                                  group,
+                                  options.any(_isPanelOptionSelected)
+                                      ? '$group（已選：${options.firstWhere(_isPanelOptionSelected).name}）'
+                                      : group,
                                   style: Theme.of(
                                     sheetContext,
                                   ).textTheme.labelLarge,
@@ -16688,7 +17881,10 @@ class _HumanVerificationCatalogViewState
                                           // first subcategory.
                                           autofocus: groupIndex == 0 && i == 0,
                                           label: Text(visible[i].name),
-                                          selected: false,
+                                          showCheckmark: true,
+                                          selected: _isPanelOptionSelected(
+                                            visible[i],
+                                          ),
                                           onSelected: (_) => Navigator.pop(
                                             sheetContext,
                                             visible[i],
@@ -16806,6 +18002,13 @@ class _HumanVerificationCatalogViewState
         _xoPanelPick = effective;
       } else {
         _panelPick = effective;
+        // A panel pick naming a main chip （劇兔 短劇/AI短劇 in
+        // the old 類型 row) selects that chip: posters were
+        // AI短劇 while the chip jumped back to 全部
+        // (Chen 2026-12-30).
+        if (_categories.any((c) => c.name == effective.name)) {
+          _selectedCategory = effective.name;
+        }
       }
       unawaited(_navigateAndExtract(effective.url, '篩選：${effective.name}…'));
     } finally {
@@ -16885,6 +18088,18 @@ class _HumanVerificationCatalogViewState
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          ActiveFilterSummary(
+                            labels: [
+                              for (final (group, value) in [
+                                ('類型', draft.genre),
+                                ('國家', draft.country),
+                                ('年代', draft.year),
+                                ('排序', draft.sort),
+                              ])
+                                if (value.isNotEmpty)
+                                  '$group：${groups.expand((g) => g.$2).where((o) => o.value == value).map((o) => o.label).firstOrNull ?? value}',
+                            ],
+                          ),
                           if (groups.isEmpty)
                             const Padding(
                               padding: EdgeInsets.symmetric(vertical: 24),
@@ -17217,6 +18432,7 @@ class _HumanVerificationCatalogViewState
           verificationWebViewUserAgent(
             sourceId: widget.sourceId,
             isIOS: Platform.isIOS,
+            isAndroid: Platform.isAndroid,
           ) ??
           humanVerificationUserAgent;
       try {
@@ -17291,19 +18507,44 @@ class _HumanVerificationCatalogViewState
       if (pageUrl.isNotEmpty &&
           pageUrl != 'about:blank' &&
           !verificationIsSourceUrl(widget.config, pageUrl)) {
+        if (_detailHijackGracePolls > 0) {
+          _detailHijackGracePolls--;
+          return;
+        }
         // Ad hijack / error page: bounded reload of this work's
-        // detail address, never the catalog seed.
-        if (++_detailHijackReloads > 3) {
+        // detail address, never the catalog seed; past the
+        // first reload advance mirrors like the resolve path.
+        final hijackReload = verificationDetailHijackReload(
+          reloadsSoFar: _detailHijackReloads,
+          hasMirrors: _hasMirrors,
+        );
+        if (!hijackReload.reload) {
           _catalogEntryFailed = true;
           setState(() => _status = '詳情頁載入失敗，請按重試');
           DiaryService.add(
             '[VerifyDetail] source=${widget.sourceId} stage=failed '
-            'class=hijack',
+            'class=hijack reloads=$_detailHijackReloads',
           );
           return;
         }
+        _detailHijackReloads++;
+        _detailHijackGracePolls = verificationDetailHijackGracePolls;
+        if (hijackReload.advanceMirror) {
+          _mirrorIndex = (_mirrorIndex + 1) % widget.config.seedUrls.length;
+        }
+        DiaryService.add(
+          '[VerifyDetail] source=${widget.sourceId} stage=hijack-reload '
+          'reload=$_detailHijackReloads '
+          'host=${Uri.tryParse(_activeSeedUrl)?.host ?? ''}',
+        );
         await _stopLoading();
-        await _loadUrl(_initialLoadUrl);
+        await _loadUrl(
+          verificationMirrorRewriteUrl(
+            widget.config,
+            _activeSeedUrl,
+            _initialLoadUrl,
+          ),
+        );
         return;
       }
       // Definitive identity mismatch (gimyai bound page +
@@ -17314,7 +18555,7 @@ class _HumanVerificationCatalogViewState
       final rawTitle = '${data['title'] ?? ''}'
           .replaceAll(
             RegExp(
-              r'\s*(?:線上看|在线看)?\s*[-|—_]\s*(?:Gimy.*|gimyai.*|劇迷.*)$',
+              r'\s*(?:線上看|在线看)?\s*[-|—_]\s*(?:Gimy.*|gimyai.*|劇迷.*|Gitube.*|劇兔.*|剧兔.*)$',
               caseSensitive: false,
             ),
             '',
@@ -17323,7 +18564,9 @@ class _HumanVerificationCatalogViewState
       if (widget.sourceId == 'gimyai' &&
           rawTitle.isNotEmpty &&
           (data['lines'] as List? ?? const []).isNotEmpty &&
-          !verificationGimyaiTitleMatches(drama.title, rawTitle)) {
+          !verificationGimyaiTitleMatches(drama.title, rawTitle) &&
+          (drama.originalTitle.isEmpty ||
+              !verificationGimyaiTitleMatches(drama.originalTitle, rawTitle))) {
         _catalogEntryFailed = true;
         setState(() {
           _showWebView = false;
@@ -17339,9 +18582,19 @@ class _HumanVerificationCatalogViewState
           ? verificationHuangguoWebDetail(data, drama)
           : verificationGimyaiWebDetail(data, drama);
       if (parsed == null) {
-        // Loaded but no bound episodes yet (shell still
-        // rendering): bounded wait, then formal failure.
-        if (++_detailEmptyPolls >= 30) {
+        // Some gitube detail shells never render episodes on
+        // first load (Chen 2026-12-31: some titles enter, some
+        // no-episodes after 90 polls). Wake lazy rendering and
+        // reload the detail address once midway instead of
+        // empty-waiting the whole budget.
+        if (_detailEmptyPolls == 6) unawaited(_scrollCatalogForLazy());
+        if (_detailEmptyPolls == 18 && _detailHijackReloads < 3) {
+          _detailHijackReloads++;
+          await _stopLoading();
+          await _loadUrl(_initialLoadUrl);
+        }
+        if (++_detailEmptyPolls >=
+            verificationDetailEmptyPollLimit(detailMode: true)) {
           _catalogEntryFailed = true;
           setState(() {
             _showWebView = false;
@@ -17434,11 +18687,58 @@ class _HumanVerificationCatalogViewState
       unawaited(_playInitialWithLineFallback());
       return;
     }
-    if (_verified || _busy || _catalogEntryFailed) return;
-    // Give the challenge page a moment to settle / auto-pass.
-    await Future<void>.delayed(const Duration(milliseconds: 800));
+    if (_verified || _busy || _catalogEntryFailed || _catalogEntryBusy) {
+      return;
+    }
+    // No fixed settle delay: extraction itself reads the
+    // current page, and the 350ms poll re-reads until cards
+    // render. The old 800ms delay on a 2s poll made javrate/xo
+    // sit on 讀不到作品 then suddenly show posters (Chen
+    // 2026-12-31). Jable keeps its verified cadence via the
+    // poll interval above.
+    _catalogEntryBusy = true;
+    try {
+      await _maybeEnterCatalogOnce();
+    } finally {
+      _catalogEntryBusy = false;
+    }
+  }
+
+  /// Reveal a catalog entry that stayed masked past its
+  /// bounded loading wait: the user sees the actual page
+  /// (tick-box included) instead of 正在載入目錄 forever.
+  /// Polling continues; works/challenge still take over.
+  void _revealStuckCatalog(String stage) {
+    if (_catalogStuckRevealed) return;
+    _catalogStuckRevealed = true;
+    DiaryService.add(
+      '[VerifyCatalog] source=${widget.sourceId} '
+      'stage=stuck-reveal reason=$stage '
+      'polls=$_catalogLoadingPolls',
+    );
+    setState(() {
+      _showWebView = true;
+      _status = '站方頁面載入較久：若下方出現驗證勾選框，請親自完成驗證，完成後會自動載入目錄';
+    });
+  }
+
+  Future<void> _maybeEnterCatalogOnce() async {
     final data = await _extract(_extractCardsJs);
-    if (!mounted || data == null) return;
+    if (!mounted) return;
+    if (data == null) {
+      // Extraction never answering (JS wedged mid-navigation)
+      // is also bounded: reveal instead of masked forever.
+      _catalogLoadingPolls++;
+      if (verificationCatalogStuckReveal(
+        loadingPolls: _catalogLoadingPolls,
+        limit: verificationCatalogLoadingPollLimit(widget.sourceId),
+        itemCount: 0,
+        challengeNow: false,
+      )) {
+        _revealStuckCatalog('extract-null');
+      }
+      return;
+    }
     final pageUrl = '${data['url'] ?? ''}';
     if (pageUrl.isNotEmpty &&
         !verificationIsSourceUrl(widget.config, pageUrl) &&
@@ -17457,7 +18757,10 @@ class _HumanVerificationCatalogViewState
         return;
       }
       await _stopLoading();
-      setState(() => _status = '已攔截廣告跳轉，正在重新載入驗證頁…');
+      setState(() {
+        _showWebView = false;
+        _status = '正在載入…';
+      });
       await _loadUrl(widget.config.url);
       return;
     }
@@ -17469,19 +18772,123 @@ class _HumanVerificationCatalogViewState
     // poll limit still fails formally if nothing renders.
     // Scrolling wakes lazy/IntersectionObserver grids the
     // hidden WebView never scrolled.
+    final challengeNow =
+        data['challenge'] == true || data['challengeWidget'] == true;
+    final readyState = '${data['readyState'] ?? ''}';
+    final pageReady = readyState.isEmpty
+        ? _pageLoaded
+        : readyState == 'complete';
+    // Still loading on a slow Android WebView: masked wait
+    // without burning the empty budget or seed-reloading the
+    // page out from under itself (xo/javrate loop, Chen
+    // 2027-01-01). A challenge sighting falls through and
+    // reveals at once — the tick-box may already be usable.
+    if (!verificationCatalogPollCountsTowardEmpty(
+      pageReady: pageReady,
+      challengeNow: challengeNow,
+      itemCount: items.length,
+    )) {
+      _catalogLoadingPolls++;
+      if (verificationCatalogStuckReveal(
+        loadingPolls: _catalogLoadingPolls,
+        limit: verificationCatalogLoadingPollLimit(widget.sourceId),
+        itemCount: items.length,
+        challengeNow: challengeNow,
+      )) {
+        // Bounded: reveal the page (tick-box and all) rather
+        // than masking forever on a readyState that never
+        // completes (javrate/xo Android TV, Chen 2027-01-01).
+        _revealStuckCatalog('page-not-ready');
+        return;
+      }
+      if (!_challengeLatched && !_catalogStuckRevealed) {
+        setState(() {
+          _showWebView = false;
+          _status = '正在載入目錄…';
+        });
+      }
+      return;
+    }
+    _catalogLoadingPolls = 0;
+    if (challengeNow) {
+      _challengeLatched = true;
+      _challengeSeenThisEntry = true;
+      _challengeClearPolls = 0;
+    } else if (verificationChallengeHold(
+      latched: _challengeLatched,
+      challengeNow: challengeNow,
+      itemCount: items.length,
+      clearPolls: _challengeClearPolls,
+    )) {
+      // Flag flickered off (widget re-render / post-tick
+      // redirect): keep the page revealed and stable, count
+      // nothing toward empty/failed, never reload.
+      _challengeClearPolls++;
+      setState(() {
+        _showWebView = true;
+        _status = '站方仍顯示驗證頁：請在下方頁面親自完成 Cloudflare 驗證（勾選框），完成後會自動載入目錄';
+      });
+      return;
+    } else if (_challengeLatched && items.length < 3) {
+      // Sustained challenge-free empty page: the tick-box
+      // cleared but no works are readable yet. Release the
+      // latch into the long post-verification wait below —
+      // never the old masked 60-poll budget ending in a seed
+      // reload that re-asks verification (javrate/xo loop).
+      _challengeLatched = false;
+      _challengeClearPolls = 0;
+      _catalogEmptyPolls = 0;
+      _challengeRounds++;
+      DiaryService.add(
+        '[VerifyCatalog] source=${widget.sourceId} '
+        'stage=challenge-cleared rounds=$_challengeRounds '
+        'path=${Uri.tryParse(pageUrl)?.path ?? ''} '
+        'readyState=$readyState '
+        'renderedWorks=${(data['renderedWorks'] as num?)?.toInt() ?? 0} '
+        'raw=${(data['items'] as List? ?? const []).length}',
+      );
+      if (_challengeRounds >= verificationChallengeRoundLimit) {
+        _catalogEntryFailed = true;
+        setState(() {
+          _showWebView = true;
+          _status = '站方反覆要求驗證，目錄仍讀不到作品，請稍後重新進入此站源重試';
+        });
+        return;
+      }
+    }
     final sparseHuaduys =
         const {
           'huaduys',
           'gimyai',
           'getav',
           'huangguo-video',
+          'javrate',
+          'xo',
         }.contains(widget.sourceId) &&
         items.length < 3 &&
         _catalogEmptyPolls < 8;
-    if (sparseHuaduys && data['challenge'] != true) {
+    // Never scroll the page while a verification box is (or
+    // was this entry) revealed: the wake scroll moved the
+    // tick-box under Chen's cursor (框框上跳一格又跳下來，
+    // 2027-01-01 Android TV javrate/xo).
+    if (sparseHuaduys &&
+        !challengeNow &&
+        !_challengeSeenThisEntry &&
+        !_showWebView) {
       unawaited(_scrollCatalogForLazy());
     }
-    if (data['challenge'] != true && (items.isEmpty || sparseHuaduys)) {
+    // A shell page whose grid never rendered (javrate first
+    // entry raw=0 for 60 polls, Chen 2026-12-31) may need a
+    // later scroll wake too, not only the first sparse polls.
+    if (!challengeNow &&
+        !_challengeSeenThisEntry &&
+        !_showWebView &&
+        items.isEmpty &&
+        _catalogEmptyPolls > 0 &&
+        _catalogEmptyPolls % 8 == 0) {
+      unawaited(_scrollCatalogForLazy());
+    }
+    if (!challengeNow && (items.isEmpty || sparseHuaduys)) {
       _catalogEmptyPolls++;
     } else {
       _catalogEmptyPolls = 0;
@@ -17502,7 +18909,7 @@ class _HumanVerificationCatalogViewState
             _selectedCategory,
           ).url,
         );
-    if (data['challenge'] != true &&
+    if (!challengeNow &&
         !getavWillLoadCategory &&
         verificationGetavPosterWait(
           sourceId: widget.sourceId,
@@ -17525,13 +18932,22 @@ class _HumanVerificationCatalogViewState
     // extra entry polls (the verify poll is ~2s) while
     // fetches are pending; a landing page about to load the
     // selected category never waits, exactly as above.
-    if (data['challenge'] != true &&
+    if (!challengeNow &&
         !getavWillLoadCategory &&
         verificationGetavCapFetchWait(
           sourceId: widget.sourceId,
           pending: verificationCapFetchPending(data),
           waits: _getavCapFetchWaits,
-          maxWaits: 4,
+          // huaduys first entry: bytes landing after entry had
+          // no merge poll left, so posters trickled in one by
+          // one through the native path (Chen 2026-12-31).
+          // Wait boundedly for the in-page bytes instead.
+          // GetAV never waits: on Android TV every capFetch
+          // byte fetch failed HTTP (40/40 in Chen's log) while
+          // covers already bound by address, so the wait only
+          // delayed the catalog. Posters display via the
+          // bound addresses; huaduys keeps its byte wait.
+          maxWaits: widget.sourceId == 'getav' ? 0 : 10,
         )) {
       _getavCapFetchWaits++;
       setState(() => _status = '作品已載入，正在等待海報…');
@@ -17542,14 +18958,129 @@ class _HumanVerificationCatalogViewState
       challenge: data['challenge'] == true,
       itemCount: sparseHuaduys ? 0 : items.length,
       emptyPolls: _catalogEmptyPolls,
+      renderedWorks: (data['renderedWorks'] as num?)?.toInt() ?? 0,
+      challengeWidget: data['challengeWidget'] == true,
+      emptyPollLimit: verificationCatalogEmptyPollLimitFor(
+        challengeSeen: _challengeSeenThisEntry,
+      ),
     )) {
       case VerificationCatalogEntry.challenge:
-        setState(
-          () => _status = '站方仍顯示驗證頁：請在下方頁面親自完成 Cloudflare 驗證（勾選框），完成後會自動載入目錄',
-        );
+        // Only a real challenge uncovers the page; a homepage
+        // that merely loaded stays covered until the catalog
+        // grid replaces it (no homepage flash-then-jump).
+        // NEVER seed-reload a revealed challenge: the old
+        // 60-poll reload (21s at 350ms) refreshed the page
+        // while Chen was still reaching for the tick-box on
+        // Android TV, so xo/javrate looped loading →
+        // checkbox → gone → loading (2027-01-01). Challenge
+        // time is the user's, unbounded; the latch above
+        // keeps the page stable through flag flicker, and
+        // readable works enter immediately when it clears.
+        _catalogChallengeEmptyPolls++;
+        if (_catalogChallengeEmptyPolls == 1 ||
+            _catalogChallengeEmptyPolls % 12 == 0) {
+          DiaryService.add(
+            '[VerifyCatalog] source=${widget.sourceId} '
+            'stage=challenge-empty polls=$_catalogChallengeEmptyPolls '
+            'reloads=$_catalogChallengeReloads '
+            'raw=${(data['items'] as List? ?? const []).length} '
+            'items=${items.length}',
+          );
+        }
+        setState(() {
+          _showWebView = true;
+          _status = '站方仍顯示驗證頁：請在下方頁面親自完成 Cloudflare 驗證（勾選框），完成後會自動載入目錄';
+        });
         return;
       case VerificationCatalogEntry.wait:
-        setState(() => _status = '驗證頁已載入但讀不到作品，正在等待頁面完成…');
+        // Rendered-but-unread catalog: re-mask if a prior
+        // poll revealed the page, reload seed boundedly
+        // instead of sitting on the site page (javrate
+        // +1724 stuck exposed).
+        if (((data['renderedWorks'] as num?)?.toInt() ?? 0) >= 3) {
+          _catalogChallengeEmptyPolls++;
+        }
+        if (_catalogChallengeEmptyPolls >= 12 &&
+            verificationSeedReloadAllowed(
+              challengeSeen: _challengeSeenThisEntry,
+              reloads: _catalogChallengeReloads,
+            )) {
+          _catalogChallengeReloads++;
+          _catalogChallengeEmptyPolls = 0;
+          setState(() {
+            _showWebView = false;
+            _status = '正在載入目錄…';
+          });
+          await _stopLoading();
+          await _loadUrl(_activeSeedUrl);
+          return;
+        }
+        if (_challengeSeenThisEntry) {
+          // Ticking the embedded box on the homepage does not
+          // navigate anywhere, and the homepage itself yields
+          // no readable works on Android TV (xo/javrate log
+          // 2027-01-01: challenge-cleared, then
+          // post-challenge-empty renderedWorks=0 for 200
+          // polls on path=/). Once, after a short grace for
+          // the site's own redirect, load the selected
+          // category listing with the now-verified session
+          // instead of waiting on the workless homepage.
+          if (!_postChallengeNavDone && _catalogEmptyPolls >= 8) {
+            final listing = _selectedListingUrl();
+            final listingPath = Uri.tryParse(listing)?.path ?? '';
+            if (listingPath.isNotEmpty) {
+              // javrate/xo seed categories all point at the
+              // homepage itself, so listingPath == pagePath
+              // and the old different-path guard silently
+              // skipped the navigation: the cleared page sat
+              // workless on / until the site re-challenged
+              // (Chen 2027-01-01 log: challenge-cleared,
+              // post-challenge-empty polls=40 path=/, then
+              // rounds=2 — 打勾驗證失敗）. Reloading the same
+              // listing once, after the tick cleared and a
+              // grace wait, lets the verified session render
+              // the works; it is not the old pre-tick seed
+              // reload that brushed the tick-box away.
+              _postChallengeNavDone = true;
+              _catalogEmptyPolls = 0;
+              DiaryService.add(
+                '[VerifyCatalog] source=${widget.sourceId} '
+                'stage=post-challenge-nav path=$listingPath '
+                'samePath=${listingPath == (Uri.tryParse(pageUrl)?.path ?? '')}',
+              );
+              setState(() {
+                _showWebView = true;
+                _status = '驗證已完成，正在載入目錄…';
+              });
+              await _loadUrl(listing);
+              return;
+            }
+            _postChallengeNavDone = true;
+          }
+          // Post-verification wait: keep the page revealed so
+          // Chen sees the actual state (and can tick again if
+          // the box returns) instead of a masked loading
+          // screen, and log progress so the next log shows
+          // how long the cleared page stayed empty.
+          if (_catalogEmptyPolls == 1 || _catalogEmptyPolls % 40 == 0) {
+            DiaryService.add(
+              '[VerifyCatalog] source=${widget.sourceId} '
+              'stage=post-challenge-empty polls=$_catalogEmptyPolls '
+              'path=${Uri.tryParse(pageUrl)?.path ?? ''} '
+              'readyState=$readyState '
+              'renderedWorks=${(data['renderedWorks'] as num?)?.toInt() ?? 0}',
+            );
+          }
+          setState(() {
+            _showWebView = true;
+            _status = '驗證已完成，正在等待目錄載入…若下方再次出現驗證勾選框，請親自完成';
+          });
+        } else {
+          setState(() {
+            _showWebView = false;
+            _status = '正在載入目錄…';
+          });
+        }
         return;
       case VerificationCatalogEntry.failed:
         // A seed that loads but never yields works (blank/error
@@ -17562,6 +19093,30 @@ class _HumanVerificationCatalogViewState
             )) {
           return;
         }
+        // Plain-empty shell (no challenge, no rendered works)
+        // never reloaded before failing: javrate first entry
+        // read raw=0 for 60 polls and failed formally while a
+        // fresh load renders the grid (Chen 2026-12-31).
+        // Bounded seed reloads first, formal fail only after.
+        if (verificationSeedReloadAllowed(
+          challengeSeen: _challengeSeenThisEntry,
+          reloads: _catalogChallengeReloads,
+        )) {
+          _catalogChallengeReloads++;
+          _catalogEmptyPolls = 0;
+          DiaryService.add(
+            '[VerifyCatalog] source=${widget.sourceId} '
+            'stage=empty-reload reloads=$_catalogChallengeReloads '
+            'renderedWorks=${(data['renderedWorks'] as num?)?.toInt() ?? 0}',
+          );
+          setState(() {
+            _showWebView = false;
+            _status = '正在載入目錄…';
+          });
+          await _stopLoading();
+          await _loadUrl(_activeSeedUrl);
+          return;
+        }
         // Bounded wait exhausted: formal error, no infinite
         // polling. Raw vs filtered counts in the log tell a
         // selector miss apart from an empty page.
@@ -17569,13 +19124,32 @@ class _HumanVerificationCatalogViewState
         DiaryService.add(
           '[VerifyCatalog] source=${widget.sourceId} entry-failed '
           'raw=${(data['items'] as List? ?? const []).length} '
+          'renderedWorks=${(data['renderedWorks'] as num?)?.toInt() ?? 0} '
           'polls=$_catalogEmptyPolls',
         );
-        setState(() => _status = '讀不到作品列表：站方頁面已載入但沒有可辨識的作品，請切換分類或重新進入此站源重試');
+        setState(() {
+          // After a completed verification, exhausting the
+          // long wait fails formally with the page revealed —
+          // a seed reload here is exactly what looped
+          // javrate/xo back into verification.
+          _showWebView = _challengeSeenThisEntry;
+          _status = _challengeSeenThisEntry
+              ? '驗證已完成但站方目錄仍讀不到作品，請稍後重新進入此站源重試'
+              : '讀不到作品列表：站方頁面已載入但沒有可辨識的作品，請切換分類或重新進入此站源重試';
+        });
         return;
       case VerificationCatalogEntry.enter:
         break;
     }
+    _catalogChallengeEmptyPolls = 0;
+    _catalogChallengeReloads = 0;
+    _challengeLatched = false;
+    _challengeClearPolls = 0;
+    _challengeSeenThisEntry = false;
+    _challengeRounds = 0;
+    _postChallengeNavDone = false;
+    _catalogLoadingPolls = 0;
+    _catalogStuckRevealed = false;
     unawaited(HumanVerificationStore.saveVerifiedAt(widget.sourceId));
     unawaited(_harvestVerificationSession());
     // GetAV: landing-page cards are not the selected category
@@ -17626,10 +19200,108 @@ class _HumanVerificationCatalogViewState
       _status = '';
     });
     _logCatalog(1, items.length, _catalogNextUrl);
-    _schedulePpnixEpisodeCounts();
+    _scheduleEpisodeCounts();
     _notifyCatalogEntered();
     unawaited(_fetchSiteCategoriesOnce());
     unawaited(_fetchPpnixFiltersOnce());
+  }
+
+  /// Category/search/refresh starts at the top: the grid
+  /// scroll offset previously survived the switch, so a
+  /// deep-scrolled old category left the new listing pinned
+  /// at its bottom with no scroll event left to trigger
+  /// 載入更多 (Chen 2027-01-01 Android TV Jable/GetAV:
+  /// 切換分類要手動重新整理才能繼續往下滑）. General sources
+  /// already jumpTo(0) on switch; verification catalogs now
+  /// match, every source.
+  void _resetGridScroll() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _gridScroll.hasClients) {
+        _gridScroll.jumpTo(0);
+      }
+    });
+  }
+
+  /// A short accepted page may not fill the viewport, so no
+  /// scroll event ever fires to trigger 載入更多 and the
+  /// catalog looks finished/stuck. After accepting, if the
+  /// grid bottom is already within prefetch distance and
+  /// more pages exist, load the next page automatically.
+  void _maybeAutoLoadMore() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _busy || _loadingMore || !_hasMore) return;
+      if (!_gridScroll.hasClients) return;
+      if (_gridScroll.position.extentAfter < 1400) {
+        unawaited(_loadMore());
+      }
+    });
+  }
+
+  /// Posters still missing on an accepted page (GetAV
+  /// category switch accepted at covers=5/40, Chen
+  /// 2027-01-01 log) painted title cards while the RSC
+  /// posters landed a second later. Re-extract in the
+  /// background a bounded few polls and merge cover bytes/
+  /// addresses by work URL into the same listing; a newer
+  /// navigation (generation change) abandons the merge.
+  void _scheduleCoverBackfill(int generation) {
+    if (widget.sourceId != 'getav') return;
+    final missing = _cards
+        .where((c) => c.cover.isEmpty && c.coverData.isEmpty)
+        .length;
+    if (missing == 0) return;
+    unawaited(() async {
+      for (var poll = 0; poll < 8; poll++) {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        if (!mounted || generation != _catalogNavGeneration || _busy) {
+          return;
+        }
+        final data = await _extract(_extractCardsJs);
+        if (!mounted || generation != _catalogNavGeneration || _busy) {
+          return;
+        }
+        if (data == null || data['challenge'] == true) return;
+        final fresh = _cardsFromExtraction(data);
+        final byUrl = {for (final c in fresh) c.url: c};
+        var merged = 0;
+        final next = <VerificationCard>[];
+        for (final card in _cards) {
+          final f = byUrl[card.url];
+          if (f != null &&
+              (card.cover.isEmpty && f.cover.isNotEmpty ||
+                  card.coverData.isEmpty && f.coverData.isNotEmpty)) {
+            merged++;
+            next.add(
+              VerificationCard(
+                card.title,
+                card.url,
+                card.cover.isNotEmpty ? card.cover : f.cover,
+                duration: card.duration,
+                coverCandidates: card.coverCandidates.isNotEmpty
+                    ? card.coverCandidates
+                    : f.coverCandidates,
+                episodes: card.episodes,
+                coverData: card.coverData.isNotEmpty
+                    ? card.coverData
+                    : f.coverData,
+                coverDataSrc: card.coverDataSrc.isNotEmpty
+                    ? card.coverDataSrc
+                    : f.coverDataSrc,
+              ),
+            );
+          } else {
+            next.add(card);
+          }
+        }
+        if (merged > 0 && mounted) {
+          setState(() => _cards = next);
+        }
+        final stillMissing = next
+            .where((c) => c.cover.isEmpty && c.coverData.isEmpty)
+            .length;
+        if (stillMissing == 0) return;
+      }
+    }());
   }
 
   Future<void> _navigateAndExtract(
@@ -17672,15 +19344,14 @@ class _HumanVerificationCatalogViewState
       _status = label;
       // The previous listing's posters must not sit under the
       // new chip while it loads （舊圖冒充新目錄， GetAV #2986,
-      // generalized 2026-12-22); clear the grid now. The
-      // previousCards snapshot above still restores the old
-      // listing whole, with a formal status, if this load
-      // definitively fails — never a splice of old posters
-      // under new titles. Jable keeps its verified
-      // keep-on-screen behavior.
-      if (widget.sourceId != 'jable') {
-        _cards = const [];
-      }
+      // generalized 2026-12-22); clear the grid now, Jable
+      // included (Chen 2027-01-01 Android TV: 切換分類殘留
+      // 舊快取，要手動重新整理才能往下滑）. The previousCards
+      // snapshot above still restores the old listing whole,
+      // with a formal status, if this load definitively
+      // fails — never a splice of old posters under new
+      // titles.
+      _cards = const [];
       // 切分類/搜尋/重新整理： pagination state resets with the
       // listing, immediately — a failed or slow category load
       // must never leave the previous category's page/next link
@@ -17695,6 +19366,9 @@ class _HumanVerificationCatalogViewState
       _loadMoreInfo = '';
       _preferredPageShape = '';
     });
+    _resetGridScroll();
+    var sparseMatchedPolls = 0;
+    var navPosterWaits = 0;
     var huaduysSignature = '';
     var huaduysStablePolls = 0;
     var huaduysReloads = 0;
@@ -17729,7 +19403,16 @@ class _HumanVerificationCatalogViewState
                 attempt < 40);
         attempt++
       ) {
-        await Future<void>.delayed(const Duration(milliseconds: 700));
+        // First extraction runs at once (page load already
+        // completed); later polls 350ms. Jable keeps its
+        // device-verified 700ms grid exactly.
+        await Future<void>.delayed(
+          Duration(
+            milliseconds: widget.sourceId == 'jable'
+                ? 700
+                : (attempt == 0 ? 0 : 350),
+          ),
+        );
         if (generation != _catalogNavGeneration) return;
         final data = await _extract(_extractCardsJs);
         if (generation != _catalogNavGeneration) return;
@@ -17829,9 +19512,13 @@ class _HumanVerificationCatalogViewState
               sourceId: widget.sourceId,
               itemCount: items.length,
               previousCount: previousCards.length,
-              attempt: attempt,
+              // Matched polls only: attempts burned while the
+              // target page was still loading must not eat
+              // the sparse-render budget (slow Android TV).
+              attempt: sparseMatchedPolls,
             )) {
-          if (attempt >= 2) unawaited(_scrollCatalogForLazy());
+          sparseMatchedPolls++;
+          if (sparseMatchedPolls >= 2) unawaited(_scrollCatalogForLazy());
           continue;
         }
         if (!isSearchListing &&
@@ -17934,15 +19621,15 @@ class _HumanVerificationCatalogViewState
         // whose cards landed before their RSC localImg posters
         // polls a bounded few more rounds instead of freezing
         // coverless; attempt bound guarantees entry regardless.
-        if (attempt < 8 &&
-            verificationGetavPosterWait(
-              sourceId: widget.sourceId,
-              itemCount: items.length,
-              withCover: items
-                  .where((c) => c.cover.isNotEmpty || c.coverData.isNotEmpty)
-                  .length,
-              waits: attempt,
-            )) {
+        if (verificationGetavPosterWait(
+          sourceId: widget.sourceId,
+          itemCount: items.length,
+          withCover: items
+              .where((c) => c.cover.isNotEmpty || c.coverData.isNotEmpty)
+              .length,
+          waits: navPosterWaits,
+        )) {
+          navPosterWaits++;
           unawaited(_scrollCatalogForLazy());
           continue;
         }
@@ -17961,7 +19648,8 @@ class _HumanVerificationCatalogViewState
             sourceId: widget.sourceId,
             stablePolls: getavStablePolls,
             attempt: attempt,
-            maxAttempt: 20,
+            maxAttempt: 6,
+            itemCount: items.length,
           )) {
             unawaited(_scrollCatalogForLazy());
             continue;
@@ -17978,7 +19666,10 @@ class _HumanVerificationCatalogViewState
               sourceId: widget.sourceId,
               pending: verificationCapFetchPending(data),
               waits: getavCapFetchWaits,
-              maxWaits: 8,
+              // GetAV: show the catalog sooner, posters fill
+              // in behind it (Chen 2027-01-01: GetAV 載入目錄
+              // 再快一點）; huaduys keeps its longer byte wait.
+              maxWaits: widget.sourceId == 'getav' ? 0 : 6,
             )) {
           getavCapFetchWaits++;
           unawaited(_scrollCatalogForLazy());
@@ -18004,10 +19695,13 @@ class _HumanVerificationCatalogViewState
             _loadMoreInfo = huaduysPartial ? '共${items.length}部（這一頁尚未讀完整）' : '';
           });
           _logCatalog(page, items.length, _catalogNextUrl);
-          _schedulePpnixEpisodeCounts();
+          _scheduleEpisodeCounts();
           _notifyCatalogEntered();
           unawaited(_fetchSiteCategoriesOnce());
           unawaited(_fetchPpnixFiltersOnce());
+          _resetGridScroll();
+          _maybeAutoLoadMore();
+          _scheduleCoverBackfill(generation);
         }
         return;
       }
@@ -18398,6 +20092,7 @@ class _HumanVerificationCatalogViewState
             stablePolls: stablePolls,
             attempt: attempt,
             maxAttempt: maxAttempts - 1,
+            itemCount: items.length,
           )) {
         continue;
       }
@@ -18415,7 +20110,7 @@ class _HumanVerificationCatalogViewState
             sourceId: widget.sourceId,
             pending: verificationCapFetchPending(data),
             waits: capFetchWaits,
-            maxWaits: 12,
+            maxWaits: widget.sourceId == 'getav' ? 0 : 6,
           )) {
         capFetchWaits++;
         if (maxAttempts < 40) maxAttempts = 40;
@@ -18473,7 +20168,7 @@ class _HumanVerificationCatalogViewState
               : '新增$added部，共${_cards.length}部';
         });
         _logCatalog(page, added, _catalogNextUrl);
-        _schedulePpnixEpisodeCounts();
+        _scheduleEpisodeCounts();
         unawaited(_fetchSiteCategoriesOnce());
         return 'added';
       }
@@ -19272,6 +20967,7 @@ class _HumanVerificationCatalogViewState
       // the click cycle never runs on its working path.
       final frames = <String>[];
       var detailReloads = 0;
+      var detailHijackGracePolls = 0;
       var embedNavReloads = 0;
       var stablePolls = 0;
       var lastFrameCount = 0;
@@ -19457,14 +21153,32 @@ class _HumanVerificationCatalogViewState
               count: false,
             );
           }
+          if (detailHijackGracePolls > 0) {
+            detailHijackGracePolls--;
+            continue;
+          }
           _hijackCount++;
           _logResolve(
             'hijack-detail host=${Uri.tryParse(pageUrl)?.host ?? ''} '
-            'reason=not-allowlisted ${serverDiag()}',
+            'reason=not-allowlisted reload=$detailReloads ${serverDiag()}',
           );
           await _stopLoading();
-          if (detailReloads >= 2) break;
+          final hijackReload = verificationDetailHijackReload(
+            reloadsSoFar: detailReloads,
+            hasMirrors: _hasMirrors,
+          );
+          if (!hijackReload.reload) break;
           detailReloads++;
+          detailHijackGracePolls = verificationDetailHijackGracePolls;
+          if (hijackReload.advanceMirror) {
+            final seeds = widget.config.seedUrls;
+            _mirrorIndex = (_mirrorIndex + 1) % seeds.length;
+            _logResolve(
+              'hijack-detail-mirror host='
+              '${Uri.tryParse(_activeSeedUrl)?.host ?? ''} '
+              'reload=$detailReloads',
+            );
+          }
           awaitingServer = null;
           budgetResetAttempt = attempt;
           settledPolls = 0;
@@ -19812,7 +21526,7 @@ class _HumanVerificationCatalogViewState
           _capturedStreamAtMs = 0;
           _capturedEmbedLines.clear();
           _detailNavCompletedAtMs = 0;
-          if (detailReloads >= 2) break;
+          if (detailReloads >= verificationDetailHijackReloadLimit) break;
           detailReloads++;
           _logResolve(
             'detail-mismatch host=${Uri.tryParse(pageUrl)?.host ?? ''} '
@@ -19839,8 +21553,12 @@ class _HumanVerificationCatalogViewState
           // directly; everything else resolves through
           // activation / collected lines (Chen 2026-12-21:
           // playback was a very short non-work).
+          // xo detail-DOM streams are the same ambient preview
+          // the guard captures unbound (Chen 2027-01-01): only
+          // a slug-carrying m3u8 may open directly, everything
+          // else waits for the bound feature capture / lines.
           final weakDom =
-              widget.sourceId == 'getav' &&
+              (widget.sourceId == 'getav' || widget.sourceId == 'xo') &&
               !streams.any(
                 (u) =>
                     slug.isNotEmpty &&
@@ -21818,15 +23536,30 @@ class _HumanVerificationCatalogViewState
           // refreshing the token in place.
           segmentProxy = _JavrateHlsProxy(headers, session: authSession);
           final proxyUrl = await segmentProxy.start(stream);
+          // Prove the loopback proxy answers before handing it
+          // to mpv (Chen 2026-12-31 log: proxy started, mpv
+          // then could not connect for 5s and failed open).
+          // A dead proxy falls back to the direct stream with
+          // the probed headers instead of guaranteeing failure.
+          final proxyAlive =
+              proxyUrl != null && await segmentProxy.verify(proxyUrl);
           _logResolve(
             'javrate-chain stage=segment-proxy '
-            'result=${proxyUrl == null ? 'failed' : 'started'} '
+            'result=${proxyUrl == null
+                ? 'failed'
+                : proxyAlive
+                ? 'started'
+                : 'dead-fallback-direct'} '
             'elapsedMs=$_resolveElapsedMs '
             'streamHost=${Uri.tryParse(stream)?.host ?? ''}',
           );
-          if (proxyUrl == null) return false;
-          playUrl = proxyUrl;
-          headers = const {};
+          if (proxyAlive) {
+            playUrl = proxyUrl;
+            headers = const {};
+          } else {
+            await segmentProxy.close();
+            segmentProxy = null;
+          }
         }
       }
     }
@@ -21938,70 +23671,81 @@ class _HumanVerificationCatalogViewState
         if (showStatus)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-            child: Row(
-              children: [
-                if (_busy || (!_verified && !_catalogEntryFailed)) ...[
-                  const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+            // Fixed minimum height: status text length changes
+            // between polls must not shift the WebView (and
+            // the verification tick-box in it) up/down a row
+            // (Chen 2027-01-01 Android TV javrate/xo).
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 44),
+              child: Row(
+                children: [
+                  if (_busy || (!_verified && !_catalogEntryFailed)) ...[
+                    const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 10),
+                  ],
+                  Expanded(
+                    child: Text(
+                      AppLayout.isTelevision(context) && _pointerActive
+                          ? '$_status\n${widget.sourceId == 'huaduys' ? (_pointerGrabbed ? '電視操作：方向鍵拖曳對齊拼圖，放開時再按一次 OK（返回鍵取消）' : '電視操作：方向鍵移動指標，移到滑桿把手按 OK 抓取，再用方向鍵拖曳（選單鍵切換滑鼠模式）') : '電視操作：方向鍵移動指標，OK 點選驗證框（滑到頂端按上到開關，選單鍵切換，返回鍵離開）'}'
+                          : _status,
+                    ),
                   ),
-                  const SizedBox(width: 10),
+                  // Never trap the user in the bounded wait with no
+                  // action (Chen 2026-12-21: page loaded,
+                  // 讀不到作品，無法跳過）: reload is always offered
+                  // while entry is pending, not only after failure.
+                  if (AppLayout.isTelevision(context) && _pageLoaded)
+                    TextButton.icon(
+                      key: const ValueKey('verification-mouse-mode-toggle'),
+                      focusNode: _mouseToggleFocus,
+                      onPressed: _toggleMouseMode,
+                      icon: const Icon(Icons.mouse_rounded, size: 18),
+                      label: Text(_pointerActive ? '滑鼠模式：開' : '滑鼠模式'),
+                    ),
+                  if (!_verified && !_catalogEntryFailed && _pageLoaded)
+                    TextButton(
+                      key: const ValueKey('verification-entry-reload'),
+                      onPressed: () {
+                        setState(() {
+                          _catalogEmptyPolls = 0;
+                          _detailEmptyPolls = 0;
+                          _detailHijackReloads = 0;
+                          _status = widget.initialDetailDrama != null
+                              ? '重新載入詳情…'
+                              : '重新載入目錄…';
+                        });
+                        unawaited(_loadUrl(_initialLoadUrl));
+                      },
+                      child: const Text('重新載入'),
+                    ),
+                  if (_catalogEntryFailed)
+                    TextButton(
+                      key: const ValueKey('verification-entry-retry'),
+                      onPressed: () {
+                        setState(() {
+                          _catalogEntryFailed = false;
+                          _catalogEmptyPolls = 0;
+                          _challengeSeenThisEntry = false;
+                          _challengeRounds = 0;
+                          _postChallengeNavDone = false;
+                          _challengeLatched = false;
+                          _detailEmptyPolls = 0;
+                          _detailHijackReloads = 0;
+                          _resetMirrorRotation();
+                          _status = widget.initialDetailDrama != null
+                              ? '重新載入詳情…'
+                              : '重新載入目錄…';
+                        });
+                        unawaited(_loadUrl(_initialLoadUrl));
+                      },
+                      child: const Text('重試'),
+                    ),
                 ],
-                Expanded(
-                  child: Text(
-                    AppLayout.isTelevision(context) && _pointerActive
-                        ? '$_status\n${widget.sourceId == 'huaduys' ? (_pointerGrabbed ? '電視操作：方向鍵拖曳對齊拼圖，放開時再按一次 OK（返回鍵取消）' : '電視操作：方向鍵移動指標，移到滑桿把手按 OK 抓取，再用方向鍵拖曳（選單鍵切換滑鼠模式）') : '電視操作：方向鍵移動指標，OK 點選驗證框（滑到頂端按上到開關，選單鍵切換，返回鍵離開）'}'
-                        : _status,
-                  ),
-                ),
-                // Never trap the user in the bounded wait with no
-                // action (Chen 2026-12-21: page loaded,
-                // 讀不到作品，無法跳過）: reload is always offered
-                // while entry is pending, not only after failure.
-                if (AppLayout.isTelevision(context) && _pageLoaded)
-                  TextButton.icon(
-                    key: const ValueKey('verification-mouse-mode-toggle'),
-                    focusNode: _mouseToggleFocus,
-                    onPressed: _toggleMouseMode,
-                    icon: const Icon(Icons.mouse_rounded, size: 18),
-                    label: Text(_pointerActive ? '滑鼠模式：開' : '滑鼠模式'),
-                  ),
-                if (!_verified && !_catalogEntryFailed && _pageLoaded)
-                  TextButton(
-                    key: const ValueKey('verification-entry-reload'),
-                    onPressed: () {
-                      setState(() {
-                        _catalogEmptyPolls = 0;
-                        _detailEmptyPolls = 0;
-                        _detailHijackReloads = 0;
-                        _status = widget.initialDetailDrama != null
-                            ? '重新載入詳情…'
-                            : '重新載入目錄…';
-                      });
-                      unawaited(_loadUrl(_initialLoadUrl));
-                    },
-                    child: const Text('重新載入'),
-                  ),
-                if (_catalogEntryFailed)
-                  TextButton(
-                    key: const ValueKey('verification-entry-retry'),
-                    onPressed: () {
-                      setState(() {
-                        _catalogEntryFailed = false;
-                        _catalogEmptyPolls = 0;
-                        _detailEmptyPolls = 0;
-                        _detailHijackReloads = 0;
-                        _resetMirrorRotation();
-                        _status = widget.initialDetailDrama != null
-                            ? '重新載入詳情…'
-                            : '重新載入目錄…';
-                      });
-                      unawaited(_loadUrl(_initialLoadUrl));
-                    },
-                    child: const Text('重試'),
-                  ),
-              ],
+              ),
             ),
           ),
         if (_verified &&
@@ -22066,6 +23810,7 @@ class _HumanVerificationCatalogViewState
             trailing:
                 widget.sourceId == 'ppnix' ||
                     widget.sourceId == 'gimyai' ||
+                    widget.sourceId == 'xykk' ||
                     // xo: always reachable — the panel opens on
                     // the seed skeleton / last harvest and fills
                     // in, instead of the button appearing only
@@ -22087,6 +23832,10 @@ class _HumanVerificationCatalogViewState
                   )
                 : null,
           ),
+        if (_verified &&
+            widget.initialPlayUrl == null &&
+            widget.initialDetailDrama == null)
+          ActiveFilterSummary(labels: _activeFilterLabels),
         Expanded(
           child: LayoutBuilder(
             builder: (context, constraints) {
@@ -22121,7 +23870,10 @@ class _HumanVerificationCatalogViewState
                     // WebView stays alive (session/fingerprint) under the
                     // catalog grid; it is the data path, not just verification.
                     Positioned.fill(child: _webview()),
-                    if (!_verified && !_pageLoaded)
+                    if (!_verified &&
+                        !_showWebView &&
+                        widget.initialDetailDrama == null &&
+                        widget.initialPlayUrl == null)
                       Positioned.fill(
                         child: ColoredBox(
                           color: Theme.of(context).scaffoldBackgroundColor,
@@ -22134,7 +23886,9 @@ class _HumanVerificationCatalogViewState
                                 Text(
                                   _loadTimedOut
                                       ? '驗證頁載入逾時，請檢查網路後重試'
-                                      : '正在載入 ${widget.config.name} 驗證頁…',
+                                      : (_status.isNotEmpty
+                                            ? _status
+                                            : '正在載入 ${widget.config.name}…'),
                                 ),
                                 if (_loadTimedOut) ...[
                                   const SizedBox(height: 16),
@@ -22156,12 +23910,15 @@ class _HumanVerificationCatalogViewState
                           ),
                         ),
                       ),
-                    // Detail mode: the site page stays covered
-                    // while parsing; only a real challenge
+                    // Detail/play mode: the site page stays
+                    // covered from the first frame (not only
+                    // after _pageLoaded / _resolving, which let
+                    // the 劇兔 page flash before playback,
+                    // Chen 2026-12-31); only a real challenge
                     // (_showWebView) uncovers it for the user.
-                    if (widget.initialDetailDrama != null &&
-                        !_showWebView &&
-                        _pageLoaded)
+                    if ((widget.initialDetailDrama != null ||
+                            widget.initialPlayUrl != null) &&
+                        !_showWebView)
                       Positioned.fill(
                         child: ColoredBox(
                           color: Theme.of(context).scaffoldBackgroundColor,
@@ -22173,7 +23930,13 @@ class _HumanVerificationCatalogViewState
                                   const CircularProgressIndicator(),
                                   const SizedBox(height: 16),
                                 ],
-                                Text(_catalogEntryFailed ? _status : '正在載入詳情…'),
+                                Text(
+                                  _catalogEntryFailed
+                                      ? _status
+                                      : widget.initialPlayUrl != null
+                                      ? '正在載入播放…'
+                                      : '正在載入詳情…',
+                                ),
                               ],
                             ),
                           ),
@@ -22196,6 +23959,185 @@ class _HumanVerificationCatalogViewState
                                   : 24.0;
                               final gridWidth =
                                   gridConstraints.maxWidth - 2 * padding;
+                              Widget tile(
+                                int index, {
+                                FocusNode? focusNode,
+                                VoidCallback? onFocus,
+                              }) {
+                                final card = _cards[index];
+                                return DramaTile(
+                                  key: ValueKey(card.url),
+                                  // A count a detail page already
+                                  // proved heals the card at build
+                                  // time, so re-extraction cannot
+                                  // drop the badge back to unknown
+                                  // (ppnix/5lxtv; other sources pass
+                                  // through).
+                                  drama: verificationCardDrama(
+                                    widget.config,
+                                    verificationCardWithProvenEpisodeCount(
+                                      widget.config,
+                                      card,
+                                      widget.repository.catalogUpdates,
+                                    ),
+                                  ),
+                                  repository: widget.repository,
+                                  subtitle: widget.config.name,
+                                  focusNode: focusNode,
+                                  onFocus: onFocus,
+                                  onTap: () => unawaited(_openDetail(card)),
+                                );
+                              }
+
+                              final footer = Padding(
+                                padding: const EdgeInsets.only(bottom: 24),
+                                child: Center(
+                                  child: _loadingMore
+                                      ? Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            const SizedBox(
+                                              width: 18,
+                                              height: 18,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 10),
+                                            Text(
+                                              _loadMoreInfo.isNotEmpty
+                                                  ? _loadMoreInfo
+                                                  : '載入更多…',
+                                            ),
+                                          ],
+                                        )
+                                      : _busy
+                                      ? const Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            SizedBox(
+                                              width: 18,
+                                              height: 18,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                              ),
+                                            ),
+                                            SizedBox(width: 10),
+                                            Text('載入中…'),
+                                          ],
+                                        )
+                                      : _hasMore
+                                      ? Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (_loadMoreInfo.isNotEmpty) ...[
+                                              Text(
+                                                _loadMoreInfo,
+                                                style: TextStyle(
+                                                  color: Theme.of(context)
+                                                      .colorScheme
+                                                      .onSurfaceVariant,
+                                                  fontSize: 12,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 8),
+                                            ],
+                                            if (_loadMoreError.isNotEmpty) ...[
+                                              Text(
+                                                _loadMoreError,
+                                                style: TextStyle(
+                                                  color: Theme.of(
+                                                    context,
+                                                  ).colorScheme.error,
+                                                  fontSize: 12,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 8),
+                                            ],
+                                            OutlinedButton.icon(
+                                              key: const ValueKey(
+                                                'verification-load-more',
+                                              ),
+                                              onPressed: () =>
+                                                  unawaited(_loadMore()),
+                                              icon: const Icon(
+                                                Icons.expand_more_rounded,
+                                              ),
+                                              label: const Text('載入更多'),
+                                            ),
+                                          ],
+                                        )
+                                      : Text(
+                                          _loadMoreInfo.isNotEmpty
+                                              ? '已經看到這裡的全部劇集（$_loadMoreInfo）'
+                                              : '已經看到這裡的全部劇集',
+                                          style: TextStyle(
+                                            color: Theme.of(
+                                              context,
+                                            ).colorScheme.onSurfaceVariant,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                ),
+                              );
+                              if (AppLayout.isTelevision(context)) {
+                                // TV: explicit RemoteGrid focus like
+                                // every general-source catalog. The
+                                // plain lazy SliverGrid relied on
+                                // geometry traversal, which cannot
+                                // reach unbuilt rows below the
+                                // viewport: D-pad down froze on the
+                                // last built row (GetAV Android TV,
+                                // Chen 2027-01-01: 上下選擇海報會
+                                // 停住，類似死當，只能按返回）.
+                                // RemoteGrid owns nodes by card key,
+                                // so load-more appends and cover
+                                // backfill merges keep focus; the
+                                // key resets focus state per
+                                // category/search switch.
+                                final columns = posterColumnsForWidth(
+                                  FormFactor.television,
+                                  gridConstraints.maxWidth,
+                                );
+                                final tileWidth =
+                                    (gridWidth - (columns - 1) * 20) / columns;
+                                final seen = <String>{};
+                                final itemKeys = <String>[
+                                  for (var i = 0; i < _cards.length; i++)
+                                    seen.add(_cards[i].url)
+                                        ? _cards[i].url
+                                        : '${_cards[i].url}#$i',
+                                ];
+                                return RemoteGrid(
+                                  key: ValueKey(
+                                    'verify-tv-grid-${widget.sourceId}-'
+                                    '$_selectedCategory-$_searchQuery',
+                                  ),
+                                  itemKeys: itemKeys,
+                                  columns: columns,
+                                  itemExtent:
+                                      DramaTile.extentFor(
+                                        context,
+                                        tileWidth - 8,
+                                      ) +
+                                      8,
+                                  spacing: 20,
+                                  padding: EdgeInsets.fromLTRB(
+                                    padding,
+                                    0,
+                                    padding,
+                                    16,
+                                  ),
+                                  controller: _gridScroll,
+                                  footer: footer,
+                                  itemBuilder: (_, index, node, onFocus) =>
+                                      tile(
+                                        index,
+                                        focusNode: node,
+                                        onFocus: onFocus,
+                                      ),
+                                );
+                              }
                               return CustomScrollView(
                                 controller: _gridScroll,
                                 physics: const AlwaysScrollableScrollPhysics(),
@@ -22211,136 +24153,15 @@ class _HumanVerificationCatalogViewState
                                       gridDelegate: dramaGridDelegate(
                                         context,
                                         gridWidth,
+                                        columnWidth: gridConstraints.maxWidth,
                                       ),
-                                      delegate: SliverChildBuilderDelegate((
-                                        context,
-                                        index,
-                                      ) {
-                                        final card = _cards[index];
-                                        return DramaTile(
-                                          key: ValueKey(card.url),
-                                          // A count a detail page
-                                          // already proved heals the
-                                          // card at build time, so
-                                          // re-extraction (category
-                                          // switch, source switch
-                                          // away/back rebuilding this
-                                          // view) cannot drop the
-                                          // badge back to unknown
-                                          // (ppnix/5lxtv; other
-                                          // sources pass through).
-                                          drama: verificationCardDrama(
-                                            widget.config,
-                                            verificationCardWithProvenEpisodeCount(
-                                              widget.config,
-                                              card,
-                                              widget.repository.catalogUpdates,
-                                            ),
-                                          ),
-                                          repository: widget.repository,
-                                          subtitle: widget.config.name,
-                                          onTap: () =>
-                                              unawaited(_openDetail(card)),
-                                        );
-                                      }, childCount: _cards.length),
-                                    ),
-                                  ),
-                                  SliverToBoxAdapter(
-                                    child: Padding(
-                                      padding: const EdgeInsets.only(
-                                        bottom: 24,
-                                      ),
-                                      child: Center(
-                                        child: _loadingMore
-                                            ? Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  const SizedBox(
-                                                    width: 18,
-                                                    height: 18,
-                                                    child:
-                                                        CircularProgressIndicator(
-                                                          strokeWidth: 2,
-                                                        ),
-                                                  ),
-                                                  const SizedBox(width: 10),
-                                                  Text(
-                                                    _loadMoreInfo.isNotEmpty
-                                                        ? _loadMoreInfo
-                                                        : '載入更多…',
-                                                  ),
-                                                ],
-                                              )
-                                            : _busy
-                                            ? const Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  SizedBox(
-                                                    width: 18,
-                                                    height: 18,
-                                                    child:
-                                                        CircularProgressIndicator(
-                                                          strokeWidth: 2,
-                                                        ),
-                                                  ),
-                                                  SizedBox(width: 10),
-                                                  Text('載入中…'),
-                                                ],
-                                              )
-                                            : _hasMore
-                                            ? Column(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  if (_loadMoreInfo
-                                                      .isNotEmpty) ...[
-                                                    Text(
-                                                      _loadMoreInfo,
-                                                      style: TextStyle(
-                                                        color: Theme.of(context)
-                                                            .colorScheme
-                                                            .onSurfaceVariant,
-                                                        fontSize: 12,
-                                                      ),
-                                                    ),
-                                                    const SizedBox(height: 8),
-                                                  ],
-                                                  if (_loadMoreError
-                                                      .isNotEmpty) ...[
-                                                    Text(
-                                                      _loadMoreError,
-                                                      style: TextStyle(
-                                                        color: Theme.of(
-                                                          context,
-                                                        ).colorScheme.error,
-                                                        fontSize: 12,
-                                                      ),
-                                                    ),
-                                                    const SizedBox(height: 8),
-                                                  ],
-                                                  OutlinedButton.icon(
-                                                    onPressed: () =>
-                                                        unawaited(_loadMore()),
-                                                    icon: const Icon(
-                                                      Icons.expand_more_rounded,
-                                                    ),
-                                                    label: const Text('載入更多'),
-                                                  ),
-                                                ],
-                                              )
-                                            : Text(
-                                                _loadMoreInfo.isNotEmpty
-                                                    ? '已經看到這裡的全部劇集（$_loadMoreInfo）'
-                                                    : '已經看到這裡的全部劇集',
-                                                style: TextStyle(
-                                                  color: Theme.of(context)
-                                                      .colorScheme
-                                                      .onSurfaceVariant,
-                                                  fontSize: 12,
-                                                ),
-                                              ),
+                                      delegate: SliverChildBuilderDelegate(
+                                        (context, index) => tile(index),
+                                        childCount: _cards.length,
                                       ),
                                     ),
                                   ),
+                                  SliverToBoxAdapter(child: footer),
                                 ],
                               );
                             },

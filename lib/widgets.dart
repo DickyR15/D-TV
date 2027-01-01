@@ -15,6 +15,17 @@ import 'local_store.dart';
 import 'models.dart';
 import 'remote_widgets.dart';
 
+/// Covers crop centred, except chaoliu: its posters are
+/// landscape DVD-cover scans (back cover / studio mascot on
+/// the left half, front cover on the right half), so a centre
+/// crop into the portrait card lands on the mascot/seam and
+/// same-series works look like duplicated posters (770RABI
+/// pink rabbit, Chen 2027-01-01). Bias to the front-cover
+/// half; portrait front-only covers crop vertically, where
+/// the horizontal alignment has no effect.
+Alignment coverAlignmentForSource(String source) =>
+    source == 'chaoliu' ? const Alignment(0.9, 0) : Alignment.center;
+
 Future<void> saveUserChange(
   BuildContext context,
   Future<void> Function() action,
@@ -546,7 +557,7 @@ typedef _CoverRequest = ({VoidCallback start, bool priority});
 class CoverRequestScheduler {
   // Match the official app's six-way poster loading so the first visible
   // screen is not unnecessarily serialized on slower Android TV hardware.
-  static const _limit = 6;
+  static const _limit = 12;
   static final Queue<_CoverRequest> _waiting = Queue<_CoverRequest>();
   static var _running = 0;
   static var _backgroundPauseCount = 0;
@@ -984,6 +995,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
         return Image.file(
           File(path),
           fit: BoxFit.cover,
+          alignment: coverAlignmentForSource(widget.drama.source),
           cacheWidth: bucket,
           gaplessPlayback: true,
           excludeFromSemantics: true,
@@ -1334,22 +1346,27 @@ class StatusPanel extends StatelessWidget {
   );
 }
 
-SliverGridDelegate dramaGridDelegate(BuildContext context, double width) {
-  final (columns, spacing, mainSpacing) = switch (AppLayout.formFactorOf(
-    context,
-  )) {
-    FormFactor.phone => (3, 10.0, 22.0),
-    FormFactor.pad => ((width / 180).floor().clamp(4, 9).toInt(), 18.0, 22.0),
-    FormFactor.window => (
-      ((width + 18) / 178).floor() < 2 ? 2 : ((width + 18) / 178).floor(),
-      18.0,
-      24.0,
-    ),
-    FormFactor.television => (
-      ((width + 20) / 120).floor().clamp(3, 8).toInt(),
-      20.0,
-      24.0,
-    ),
+SliverGridDelegate dramaGridDelegate(
+  BuildContext context,
+  double width, {
+  double? columnWidth,
+}) {
+  final formFactor = AppLayout.formFactorOf(context);
+  // Columns come from the shared all-source rule
+  // (posterColumnsForWidth); only spacing varies by form factor.
+  // [columnWidth] is the catalog area width before grid padding:
+  // the home catalog counts columns from that full width, while
+  // verification/recommendation/saved grids hand over the padded
+  // grid width, which dropped them one column at the Windows
+  // default window size (Chen 2027-01-01: verification sources
+  // 4 across, other sources 5). Count from the same basis
+  // everywhere; [width] still sizes the tiles.
+  final columns = posterColumnsForWidth(formFactor, columnWidth ?? width);
+  final (spacing, mainSpacing) = switch (formFactor) {
+    FormFactor.phone => (10.0, 22.0),
+    FormFactor.pad => (18.0, 22.0),
+    FormFactor.window => (18.0, 24.0),
+    FormFactor.television => (20.0, 24.0),
   };
   final tileWidth = (width - (columns - 1) * spacing) / columns;
   return SliverGridDelegateWithFixedCrossAxisCount(

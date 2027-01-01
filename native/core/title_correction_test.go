@@ -26,6 +26,8 @@ func TestKnownTitleCorrection(t *testing.T) {
 		{"訊號2外傳", "電視劇", ""},
 		{"鬼訊號2", "電影", ""},
 		{"任何事都為你做", "韓劇", ""},
+		{"飢餓遊戲收穫日出", "電影", "飢餓遊戲：黎明收割"},
+		{"飢餓遊戲：收穫日出", "電影", "飢餓遊戲：黎明收割"},
 	}
 	for _, tc := range cases {
 		if got := knownTitleCorrection(tc.title, tc.category); got != tc.want {

@@ -31,6 +31,20 @@ var host = {
         '<li class="play-btn" ep_slug="hd"><a>HD中字</a></li>' +
         '<li class="play-btn" ep_slug="other"><a>其他</a></li>' };
     }
+    if (url.indexOf("/dongman/200.html") >= 0) {
+      return { status: 200, body: '<h1 class="product-title">猫的威尼斯奇旅 Gatto</h1>' +
+        '<li class="play-btn" ep_slug="line1"><a>第1集</a></li>' +
+        '<li class="play-btn" ep_slug="line2"><a>第2集</a></li>' +
+        '<li class="play-btn" ep_slug="trailer"><a>預告片</a></li>' };
+    }
+    if (url.indexOf("/_gp/200/line1") >= 0) {
+      return { status: 200, body: JSON.stringify({ video_plays: [
+        { src_site: "a", play_data: "https://cdn.example.invalid/g.m3u8" }
+      ] }) };
+    }
+    if (url.indexOf("/_gp/200/line2") >= 0) {
+      return { status: 200, body: JSON.stringify({ video_plays: [] }) };
+    }
     if (url.indexOf("/dianshiju/100.html") >= 0) {
       return { status: 200, body: '<h1 class="product-title">剧</h1>' +
         '<li class="play-btn" ep_slug="ep2"><a>第2集</a></li>' +
@@ -72,9 +86,11 @@ var host = {
 	if chapter["title"] != "正片" {
 		t.Fatalf("folded title = %v, want 正片", chapter["title"])
 	}
+	// Chen 2027-01-01: the empty 其他 line is deleted at
+	// detail, not kept as a dead variant.
 	variants, _ := chapter["playbackVariants"].([]any)
-	if len(variants) != 1 || !strings.Contains(variants[0].(string), "/_gp/20308571/other") {
-		t.Fatalf("playbackVariants = %v, want the other slug", chapter["playbackVariants"])
+	if len(variants) != 0 {
+		t.Fatalf("playbackVariants = %v, want empty line deleted", chapter["playbackVariants"])
 	}
 	drama := exported["drama"].(map[string]any)
 	if drama["totalEpisode"] != int64(1) {
@@ -114,6 +130,23 @@ var host = {
 	seriesChapters := seriesReply.Export().(map[string]any)["chapters"].([]any)
 	if len(seriesChapters) != 2 {
 		t.Fatalf("series chapters = %d, want 2", len(seriesChapters))
+	}
+
+	// Chen 2027-01-01 《貓的威尼斯奇旅 Gatto》: 動漫共2集 but
+	// line 2 has no playable data — the dead line is deleted
+	// at detail for every work, not only folded movies; the
+	// playable line stays alone.
+	gattoReply, err := detail(goja.Undefined(), runtime.ToValue("dongman-200"))
+	if err != nil {
+		t.Fatalf("gatto detail: %v", err)
+	}
+	gatto := gattoReply.Export().(map[string]any)
+	gattoChapters := gatto["chapters"].([]any)
+	if len(gattoChapters) != 1 {
+		t.Fatalf("gatto chapters = %d, want 1 playable line", len(gattoChapters))
+	}
+	if gatto["drama"].(map[string]any)["totalEpisode"] != int64(1) {
+		t.Fatalf("gatto totalEpisode = %v, want 1", gatto["drama"])
 	}
 }
 

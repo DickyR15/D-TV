@@ -200,11 +200,11 @@ func canonicalProviderSource(source string) string {
 		return sourceGuipian
 	case "fourkvm", "4kvm.net", "www.4kvm.net":
 		return sourceFourKVM
-	case "kkys", "kkys20.com", "www.kkys20.com", "kkys24.com", "www.kkys24.com", "kkys25.com", "www.kkys25.com", "kkys26.com", "www.kkys26.com":
+	case "kkys", "kkys01.com", "www.kkys01.com", "kkys20.com", "www.kkys20.com", "kkys24.com", "www.kkys24.com", "kkys25.com", "www.kkys25.com", "kkys26.com", "www.kkys26.com":
 		return sourceKKYS
 	case "jisuzhuiju", "jisuzhuiju.com", "www.jisuzhuiju.com":
 		return sourceJisu
-	case "xykk", "xykk.tv", "www.xykk.tv":
+	case "xykk", "gitube.tv", "www.gitube.tv", "xykk.tv", "www.xykk.tv":
 		return sourceXYKK
 	case "nunuyy", "nnyy", "nnyy.in", "www.nnyy.in":
 		return sourceNunuyy
@@ -515,8 +515,11 @@ func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer stri
 			}
 			started := time.Now()
 			recordAttempt := func(requestErr error) {
-				if source == sourceChaoliu {
-					d.recordProviderEndpoint(sourceChaoliu, "site", candidate, time.Since(started), requestErr)
+				// 黃果AI candidates were health-ordered but never
+				// recorded, so ordering had no data and the last
+				// (possibly slow) success stayed pinned first.
+				if source == sourceChaoliu || source == sourceHuangguoAI {
+					d.recordProviderEndpoint(source, "site", candidate, time.Since(started), requestErr)
 				}
 			}
 			timeout := providerTimeout
@@ -1358,7 +1361,12 @@ func extractDescription(rawHTML string) string {
 
 func extractAttr(block string, names ...string) string {
 	for _, name := range names {
-		re := regexp.MustCompile(`(?is)\b` + regexp.QuoteMeta(name) + `\s*=\s*["']([^"']+)["']`)
+		// Require whitespace (or tag open) before the name:
+		// \b also matches inside data-src/data-href, so asking
+		// for "src" returned the lazy-load placeholder value
+		// and the real poster src was never read (chaoliu
+		// black-ring logo, Chen 2027-01-01).
+		re := regexp.MustCompile(`(?is)(?:^|[\s<])` + regexp.QuoteMeta(name) + `\s*=\s*["']([^"']+)["']`)
 		if m := re.FindStringSubmatch(block); len(m) > 1 {
 			return strings.TrimSpace(html.UnescapeString(m[1]))
 		}

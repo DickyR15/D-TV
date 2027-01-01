@@ -129,13 +129,8 @@ class SourceSite {
   // source switching and ranking filters.
   String get groupId => id;
   String get groupName => name;
-  bool get hasRankings => const {
-    'hongguo',
-    'huangguoai',
-    'huangju',
-    'yeguo',
-    'dsd',
-  }.contains(id);
+  bool get hasRankings =>
+      const {'hongguo', 'huangguoai', 'huangju', 'yeguo', 'dsd'}.contains(id);
   String get entryName => switch (id) {
     'huangguo-video' => '影片',
     'huangguoai' => 'AI',
@@ -168,7 +163,7 @@ class SourceSite {
   static const ikanbot = SourceSite('ikanbot', '愛看機器人', '電影 · 電視劇 · 動漫 · 綜藝');
   static const fourkvm = SourceSite('fourkvm', '4K影視', '電影 · 電視劇 · 動漫');
   static const kkys = SourceSite('kkys', '可可影視', '電影 · 連續劇 · 動漫 · 綜藝 · 短劇');
-  static const xykk = SourceSite('xykk', '小鴨看看', '動漫 · 電影 · 電視劇 · 綜藝 · 短劇');
+  static const xykk = SourceSite('xykk', '劇兔', '動漫 · 電影 · 電視劇 · 綜藝 · 短劇');
   // 2026-12-20 batch (Chen): general sources, default on like the
   // rest of primaryValues. Descriptions mirror each site's main
   // navigation; subcategories live in 排序與篩選.
@@ -1042,15 +1037,47 @@ bool isYearEpisodeBadgeTitle(String title) {
 /// rewrites, and 訊號 alone corrects only in a TV category
 /// (it is otherwise a disambiguation term).
 const _knownTitleAliases = <String, List<String>>{
+  '飢餓遊戲：黎明收割': [
+    '飢餓遊戲收穫日出',
+    '飢餓遊戲：收穫日出',
+    '饥饿游戏：收获日出',
+    '飢餓遊戲前傳：黎明反擊',
+  ],
   '信號2': [
-    '訊號2', '讯号2', '第二個訊號', '第二个讯号', '第二個信號',
-    '第二个信号', '第二次訊號', '第二次信号', '信號第二季',
-    '訊號第二季', '信号第二季', '讯号第二季',
+    '訊號2',
+    '讯号2',
+    '第二個訊號',
+    '第二个讯号',
+    '第二個信號',
+    '第二个信号',
+    '第二次訊號',
+    '第二次信号',
+    '信號第二季',
+    '訊號第二季',
+    '信号第二季',
+    '讯号第二季',
   ],
 };
 const _knownTvTitleAliases = <String, List<String>>{
   '信號': ['訊號', 'Signal 訊號', 'Signal 讯号'],
 };
+
+/// Whether two titles name the same work through the known
+/// alias table (canonical vs site alias, alias vs alias):
+/// 《信號2》 card vs 《第二個訊號》 detail page is one work,
+/// and identity checks must not reject it (Chen 2027-01-01:
+/// gimyai 信號2 detail identity-mismatch). Exact names only.
+bool knownTitleSameWork(String a, String b) {
+  String norm(String v) => v.trim().replaceAll(RegExp(r'\s+'), ' ');
+  final left = norm(a);
+  final right = norm(b);
+  if (left.isEmpty || right.isEmpty) return false;
+  for (final entry in _knownTitleAliases.entries) {
+    final names = {entry.key, ...entry.value};
+    if (names.contains(left) && names.contains(right)) return true;
+  }
+  return false;
+}
 
 bool _titleCategoryIsTv(String category) => RegExp(
   r'電視劇|电视剧|連續劇|连续剧|影集|劇集|剧集|韓劇|韩剧|日劇|日剧|'
@@ -1754,6 +1781,20 @@ String playbackDemuxerOptions(PlaybackPlan plan) {
     if (key.isNotEmpty) 'decryption_key=$key',
   ].join(',');
 }
+
+/// Fast first frame (Chen 2026-12-30: black screen for
+/// seconds after pressing play): never hold the first frame
+/// for a cache threshold, resume after an underrun without
+/// the default 1s pause-wait, and bound lavf probing (the
+/// default probesize/analyzeduration can chew through
+/// several HLS segments before showing anything; 128KiB/1s
+/// still identifies the usual AAC/H.264/H.265 shapes).
+const playbackFastStartProperties = <String, String>{
+  'cache-pause-initial': 'no',
+  'cache-pause-wait': '0',
+  'demuxer-lavf-probesize': '131072',
+  'demuxer-lavf-analyzeduration': '1',
+};
 
 class PlaybackPlan {
   const PlaybackPlan({

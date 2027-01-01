@@ -76,6 +76,7 @@ function fetchPath(path, referer) {
   for (var i = 0; i < BASES.length; i++) {
     var base = i === 0 ? activeBase : BASES[i];
     if (i > 0 && base === activeBase) continue;
+    var startedAt = Date.now();
     try {
       var res = host.fetch({
         url: base + path,
@@ -85,14 +86,19 @@ function fetchPath(path, referer) {
           "Accept-Language": "zh-CN,zh;q=0.9,zh-TW;q=0.8",
           "Referer": referer || (base + "/")
         },
-        timeoutMs: 20000,
+        timeoutMs: i === 0 ? 8000 : 6000,
         limit: 8 * 1024 * 1024,
         acceptStatus: [400, 403, 404, 500]
       });
       var st = (res && res.status) || 200;
       var body = str(res && res.body);
       if (st >= 200 && st < 300 && body.length > 20) {
-        activeBase = base;
+        // Slow-but-successful must not pin a busy base: only a
+        // fast answer stays preferred, otherwise rotate so the
+        // other base is tried first next time (kkys shape).
+        activeBase = Date.now() - startedAt <= 4000
+          ? base
+          : BASES[(BASES.indexOf(base) + 1) % BASES.length];
         return body;
       }
       lastErr = new Error("努努影院請求失敗（HTTP " + st + "）");
@@ -292,6 +298,17 @@ function isVersionLabel(label) {
   return false;
 }
 
+// Trailers are not episodes (Chen 2027-01-01, Gatto): a
+// 預告片/先導片/片花/trailer button is deleted for every work,
+// never numbered or kept as a playable line.
+function isTrailerLabel(label, slug) {
+  var s = str(label).trim();
+  var g = str(slug).trim();
+  return /預告|预告|先導|先导|片花|花絮|花絮/.test(s) ||
+    /^(trailer|teaser|preview)$/i.test(s) ||
+    /(^|[-_])(trailer|teaser|preview)([-_]|$)/i.test(g);
+}
+
 function detail(sourceId) {
   var parsed = splitSid(sourceId);
   if (!parsed.numId) throw new Error("努努影院編號無效");
@@ -356,31 +373,82 @@ function detail(sourceId) {
       referer: activeBase + detailPath
     });
   }
+  chapters = chapters.filter(function (c) {
+    return !isTrailerLabel(c.title, c.id);
+  });
   // 版本線摺疊：電影的 play-btn 全是版本（HD中字／其他／正片），
   // 其他分類僅當全部標籤都是版本名時摺疊。摺成 1 集正片，其餘
   // slug 以 playbackVariants 帶給 resolveMedia 合併線路自動換源，
   // 不顯示手動線路選擇器（Chen 2026-12-26）。
+  // Chen 2027-01-01: a line/episode with no playable data is
+  // deleted, never kept as a dead choice — every work is
+  // checked at detail, not only folded movie versions
+  // (《貓的威尼斯奇旅 Gatto》動漫共2集，線路2無法播放、線路1
+  // 可以）. Probe each chapter's plays once: proven-empty
+  // (video_plays empty / no play_data) is deleted, a probe
+  // transport error keeps the chapter (unknown is not proven
+  // dead). Bounded to small chapter sets so a long series
+  // detail never serially probes hundreds of episodes.
+  function chapterHasPlays(chapter) {
+    var probeUrl = chapter.pageUrl || "";
+    var probePath = probeUrl.replace(/^https?:\/\/[^/]+/i, "");
+    if (!probePath) return true;
+    try {
+      // Direct fetch: an empty video_plays body is shorter
+      // than fetchPath's minimum-page guard and would read
+      // as a transport failure, keeping the dead line.
+      var probeRes = host.fetch({
+        url: activeBase + probePath,
+        headers: {
+          "User-Agent": UA,
+          "Referer": chapter.referer || activeBase + "/"
+        },
+        timeoutMs: 6000,
+        limit: 2 * 1024 * 1024,
+        acceptStatus: [400, 403, 404, 500]
+      });
+      if (!probeRes || probeRes.status >= 400) {
+        throw new Error("probe HTTP " + (probeRes && probeRes.status));
+      }
+      var probeJson = JSON.parse(str(probeRes.body));
+      var plays = (probeJson && Array.isArray(probeJson.video_plays))
+        ? probeJson.video_plays : [];
+      return plays.some(function (entry) {
+        return entry && str(entry.play_data).trim() !== "";
+      });
+    } catch (probeError) {
+      return true;
+    }
+  }
   var foldVersions = chapters.length > 0 &&
     (parsed.cat === "dianying" ||
       chapters.every(function (c) { return isVersionLabel(c.title); }));
   if (foldVersions) {
-    var primary = chapters[0];
-    var variantUrls = [];
-    for (var vi = 1; vi < chapters.length; vi++) {
-      if (chapters[vi].pageUrl && variantUrls.indexOf(chapters[vi].pageUrl) < 0) {
-        variantUrls.push(chapters[vi].pageUrl);
+    var playable = chapters.filter(chapterHasPlays);
+    if (!playable.length) {
+      chapters = [];
+    } else {
+      var primary = playable[0];
+      var variantUrls = [];
+      for (var vj = 1; vj < playable.length; vj++) {
+        if (playable[vj].pageUrl &&
+            variantUrls.indexOf(playable[vj].pageUrl) < 0) {
+          variantUrls.push(playable[vj].pageUrl);
+        }
       }
+      chapters = [{
+        id: primary.id,
+        source: host.source,
+        title: "正片",
+        name: "正片",
+        currentEpisode: 1,
+        pageUrl: primary.pageUrl,
+        referer: primary.referer,
+        playbackVariants: variantUrls
+      }];
     }
-    chapters = [{
-      id: primary.id,
-      source: host.source,
-      title: "正片",
-      name: "正片",
-      currentEpisode: 1,
-      pageUrl: primary.pageUrl,
-      referer: primary.referer,
-      playbackVariants: variantUrls
-    }];
+  } else if (chapters.length > 0 && chapters.length <= 12) {
+    chapters = chapters.filter(chapterHasPlays);
   }
 
   // 數字集數按集號升序並顯示純數字；日期命名綜藝（20260905、
@@ -393,7 +461,7 @@ function detail(sourceId) {
   var mostlyNumbered = !foldVersions && chapters.length > 0 &&
     numbered.length >= chapters.length / 2;
   if (mostlyNumbered) {
-    // 數字集升序；先導片/預告片等附加集保留原始標籤排在後面。
+    // 數字集升序；附加集保留原始標籤排在後面（預告片已刪除）。
     var extras = chapters.filter(function (c) { return !(c.currentEpisode > 0); });
     numbered.sort(function (a, b) { return a.currentEpisode - b.currentEpisode; });
     numbered.forEach(function (c) { c.title = String(c.currentEpisode); c.name = c.title; });

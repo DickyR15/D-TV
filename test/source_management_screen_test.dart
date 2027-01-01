@@ -105,10 +105,11 @@ void main() {
     expect(find.text('電影 · 電視劇 · 動漫 · 綜藝'), findsAtLeastNWidgets(1));
     expect(find.text('電影 · 電視劇 · 動漫'), findsOneWidget);
     expect(find.text('電視劇 · 電影 · 動漫 · 綜藝 · 短劇'), findsNothing);
+    // Chen 2027-01-01: the 預設開啟…楓林網 sentence is deleted;
+    // the rest of the guidance stays.
+    expect(find.textContaining('預設開啟'), findsNothing);
     expect(
-      find.textContaining(
-        '預設開啟 11 個一般站源：4K影視、gimyai劇迷、ppnix、紅果、韓小圈、多多影視、愛看機器人、可可影視、小鴨看看、努努影院、楓林網。',
-      ),
+      find.textContaining('關閉站源只會將其隱藏，不會刪除收藏及觀看紀錄。'),
       findsOneWidget,
     );
     expect(find.byKey(const ValueKey('hongguo-module-settings')), findsNothing);
@@ -235,11 +236,18 @@ void main() {
       expect((firstRow.decoration as BoxDecoration).border, isNotNull);
       expect(find.textContaining('目前焦點：5lxtv'), findsOneWidget);
 
-      // Arrow up from the first advanced source returns focus to
-      // the general section instead of trapping it (2026-12-29).
+      // Arrow up from the first advanced source reaches the
+      // advanced batch buttons first (Chen 2027-01-01), then
+      // the general section; it never traps or skips a section.
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.pump();
       expect(firstAdvanced.focusNode!.hasPrimaryFocus, isFalse);
+      expect(
+        FocusManager.instance.primaryFocus?.debugLabel,
+        'source-advanced-enable-all',
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
       expect(
         FocusManager.instance.primaryFocus?.debugLabel,
         anyOf(
@@ -331,10 +339,9 @@ void main() {
       expect(find.text('西瓜影視'), findsNothing);
       expect(find.text('管理功能已上鎖'), findsOneWidget);
       expect(find.text('進階站源'), findsNothing);
+      expect(find.textContaining('預設開啟'), findsNothing);
       expect(
-        find.textContaining(
-          '預設開啟 11 個一般站源：4K影視、gimyai劇迷、ppnix、紅果、韓小圈、多多影視、愛看機器人、可可影視、小鴨看看、努努影院、楓林網。',
-        ),
+        find.textContaining('關閉站源只會將其隱藏，不會刪除收藏及觀看紀錄。'),
         findsOneWidget,
       );
       expect(find.textContaining('七個進階站源'), findsNothing);
@@ -675,7 +682,13 @@ void main() {
         ValueKey('source-switch-$shortPressSource'),
       );
       await tester.ensureVisible(shortPressTile);
-      final shortPressFocus = tester.widget<Switch>(shortPressTile).focusNode!;
+      // One remote stop per advanced row: the row focus node
+      // (the switch itself is excluded from TV traversal).
+      final shortPressFocus = tester
+          .widget<Focus>(
+            find.byKey(ValueKey('source-row-focus-$shortPressSource')),
+          )
+          .focusNode!;
       shortPressFocus.requestFocus();
       await tester.pump();
       await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
@@ -741,8 +754,8 @@ void main() {
       final focus = listener.child as Focus;
       expect(focus.child, isA<AnimatedContainer>());
       final rowContainer = focus.child as AnimatedContainer;
-      expect(rowContainer.child, isA<ListTile>());
-      final listTile = rowContainer.child as ListTile;
+      expect(rowContainer.child, isA<Material>());
+      final listTile = (rowContainer.child as Material).child as ListTile;
       expect(listTile.title, isA<Text>());
       expect(listTile.subtitle, isA<Wrap>());
       expect(listTile.trailing, isA<Switch>());
@@ -761,6 +774,157 @@ void main() {
       expect(store.sourceEnabled(firstId), isTrue);
       expect(store.advancedSourceOrder, initialOrder);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'TV remote walks source management top to bottom and back, unlocked',
+    (tester) async {
+      // Chen 2027-01-01: general single switches were not
+      // reachable, and advanced rows could not climb back to the
+      // advanced batch buttons. The whole page must round-trip:
+      // general batch -> general rows -> advanced batch ->
+      // advanced rows -> lock, then back up the same stops.
+      if (!allSourcesEnabled) return;
+      SharedPreferences.setMockInitialValues({});
+      final store = testStore(await SharedPreferences.getInstance());
+      addTearDown(store.dispose);
+      await store.saveProfile(
+        id: 'default',
+        name: '管理員',
+        sources: const [],
+        download: true,
+        pin: 'source-pass-123',
+      );
+      tester.view.physicalSize = const Size(960, 540);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        AppLayout(
+          television: true,
+          formFactor: FormFactor.television,
+          child: MaterialApp(home: SourceManagementScreen(store: store)),
+        ),
+      );
+      await tester.pump();
+      String? focused() => FocusManager.instance.primaryFocus?.debugLabel;
+      expect(focused(), 'source-management-first-general-source');
+
+      // Locked: down through every general row to the password
+      // gate, then back up to the general batch buttons.
+      final lockedDown = <String?>[focused()];
+      for (var i = 0; i < 30; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        if (focused() == lockedDown.last) break;
+        lockedDown.add(focused());
+      }
+      expect(lockedDown, contains('source-management-password'));
+      expect(lockedDown.last, 'source-management-unlock-button');
+      expect(
+        lockedDown.where((label) => label?.startsWith('source-general-') ?? false),
+        hasLength(10),
+        reason: 'every general row reachable: $lockedDown',
+      );
+      for (var i = 0; i < 30; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pumpAndSettle();
+        if (focused() == 'source-general-enable-all') break;
+      }
+      expect(focused(), 'source-general-enable-all');
+
+      // Batch row moves sideways, down enters the general rows.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(focused(), 'source-general-disable-all');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(focused(), 'source-general-restore-order');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(focused(), 'source-management-first-general-source');
+
+      // Confirm toggles a general source from the remote.
+      final firstId = store.sourceOrder.first;
+      final before = store.sourceEnabled(firstId);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
+      await tester.pump();
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(store.sourceEnabled(firstId), isNot(before));
+
+      // Unlock, then walk the full unlocked page down and back.
+      final password = tester.widget<TextField>(
+        find.byKey(const ValueKey('advanced-source-password')),
+      );
+      password.focusNode!.requestFocus();
+      await tester.pump();
+      await tester.enterText(
+        find.byKey(const ValueKey('advanced-source-password')),
+        'source-pass-123',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(store.advancedSourcesUnlocked, isTrue);
+
+      // Start at the general batch buttons and walk down.
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('general-enable-all')),
+      );
+      await tester.pumpAndSettle();
+      final firstGeneral = tester.widget<SwitchListTile>(
+        find.byKey(ValueKey('source-switch-$firstId')),
+      );
+      firstGeneral.focusNode!.requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      expect(focused(), 'source-general-enable-all');
+
+      final down = <String?>[focused()];
+      for (var i = 0; i < 80; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        if (focused() == down.last) break;
+        down.add(focused());
+      }
+      expect(down.last, 'source-lock-advanced', reason: '$down');
+      expect(down, contains('source-advanced-enable-all'));
+      // No stop repeats and no section is skipped: general rows,
+      // then advanced batch, then advanced rows, in order.
+      expect(down.toSet(), hasLength(down.length), reason: '$down');
+      final advancedBatchAt = down.indexOf('source-advanced-enable-all');
+      expect(
+        down.sublist(1, advancedBatchAt).every(
+          (label) =>
+              label == 'source-management-first-general-source' ||
+              (label?.startsWith('source-general-') ?? false),
+        ),
+        isTrue,
+        reason: '$down',
+      );
+      expect(
+        down
+            .sublist(advancedBatchAt + 1, down.length - 1)
+            .every((label) => label?.startsWith('source-management-') ?? false),
+        isTrue,
+        reason: '$down',
+      );
+
+      final up = <String?>[focused()];
+      for (var i = 0; i < 80; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pumpAndSettle();
+        if (focused() == up.last) break;
+        up.add(focused());
+      }
+      expect(up, down.reversed.toList(), reason: 'round trip: $up');
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     },
   );
 }

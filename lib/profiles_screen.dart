@@ -283,7 +283,12 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
       ),
       body: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 720),
+          constraints: BoxConstraints(
+              maxWidth: AppLayout.contentMaxWidth(
+                MediaQuery.sizeOf(context).width,
+                AppLayout.formFactorOf(context),
+              ),
+            ),
           child: ListView(
             padding: const EdgeInsets.all(20),
             children: [

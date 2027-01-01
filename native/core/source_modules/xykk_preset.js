@@ -55,8 +55,17 @@
 // the detail-page parse. No catalogState (stateless scraping) and no
 // continuousFeed (lists are classic paged).
 
-const SITE = "https://xykk.tv";
-const channel = "小鴨看看";
+// Domain move (verified 2026-12-30): xykk.tv now answers every
+// path with a 302 to gitube.tv, and the host fetch refuses
+// redirects, so every catalog/detail/play fetch failed as a
+// generic connection error on device. gitube.tv is the live
+// site (same MacCMS paths); xykk.tv stays as a fallback domain
+// in case it serves pages again. gitube.tv sits behind
+// Cloudflare: a challenge page surfaces as CF_CHALLENGE for
+// in-app human verification, never a bypass.
+const SITE = "https://gitube.tv";
+const SITE_DOMAINS = ["https://gitube.tv", "https://xykk.tv"];
+const channel = "劇兔";
 const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 
 // Top-level channels in site order groups, each followed by its
@@ -123,31 +132,98 @@ function categoryName(category) {
   return catEntry(category).name;
 }
 
-function fetchPage(url, what, referer, timeoutMs) {
+function siteDomainOf(url) {
+  for (const domain of SITE_DOMAINS) {
+    if (str(url).indexOf(domain) === 0) return domain;
+  }
+  return "";
+}
+
+function isChallengePage(status, body) {
+  if (status !== 403 && status !== 503) return false;
+  const head = str(body).slice(0, 16384);
+  return head.indexOf("Attention Required") >= 0 ||
+    head.indexOf("cf-chl") >= 0 ||
+    head.indexOf("challenge-platform") >= 0 ||
+    head.indexOf("Just a moment") >= 0;
+}
+
+function fetchPageOnce(url, what, referer, timeoutMs) {
   let response;
   try {
     response = host.fetch({
       url: url,
       method: "GET",
       // Accept must stay text/html: the host default includes
-      // application/json, and xykk.tv then serves an escaped-JSON
+      // application/json, and the site then serves an escaped-JSON
       // page variant whose player_aaaa carries no parseable url.
       headers: {
         Referer: referer || SITE + "/",
         "User-Agent": USER_AGENT,
         Accept: "text/html",
       },
-      timeoutMs: timeoutMs || 25000,
+      timeoutMs: timeoutMs || 12000,
       limit: 6 * 1024 * 1024,
     });
   } catch (failure) {
     throw new Error(channel + " 連線失敗（" + what + "）：" + str(failure && failure.message));
   }
   const status = response.status || 0;
+  if (isChallengePage(status, response.body)) {
+    throw new Error(channel + " CF_CHALLENGE：站點要求人機驗證，請完成人機驗證後重試");
+  }
   if (status < 200 || status >= 300) {
-    throw new Error(channel + " 請求失敗（" + what + "）：HTTP " + status);
+    const failure = new Error(channel + " 請求失敗（" + what + "）：HTTP " + status);
+    failure.status = status;
+    throw failure;
   }
   return str(response.body);
+}
+
+// Multi-domain real-time failover: a busy/moved domain (transport
+// failure, redirect refusal, 5xx, challenge) retries the same
+// path on the next domain at once; a definitive 4xx is the same
+// everywhere and surfaces immediately. The domain that last
+// answered promptly is remembered for 10 minutes.
+function fetchPage(url, what, referer, timeoutMs) {
+  const domain = siteDomainOf(url);
+  if (!domain) return fetchPageOnce(url, what, referer, timeoutMs);
+  const path = str(url).slice(domain.length);
+  let order = SITE_DOMAINS.slice();
+  try {
+    const preferred = host.cacheGet("xykk:site-domain");
+    const at = order.indexOf(preferred);
+    if (at > 0) order = [preferred].concat(order.slice(0, at), order.slice(at + 1));
+  } catch (ignored) {}
+  let lastError = null;
+  let sawChallenge = false;
+  for (let i = 0; i < order.length; i++) {
+    let candidateReferer = referer;
+    const refererDomain = referer ? siteDomainOf(referer) : "";
+    if (refererDomain) candidateReferer = order[i] + str(referer).slice(refererDomain.length);
+    try {
+      const budget = Math.min(timeoutMs || 12000, i === 0 ? 8000 : 6000);
+      const startedAt = Date.now();
+      const body = fetchPageOnce(order[i] + path, what, candidateReferer, budget);
+      if (Date.now() - startedAt < 4000) {
+        try { host.cacheSet("xykk:site-domain", order[i], 10 * 60 * 1000); } catch (ignored) {}
+      }
+      return body;
+    } catch (error) {
+      lastError = error;
+      const message = str(error && error.message);
+      if (message.indexOf("CF_CHALLENGE") >= 0) {
+        sawChallenge = true;
+        continue;
+      }
+      if (error && error.status >= 400 && error.status < 500) throw error;
+    }
+  }
+  if (sawChallenge && lastError &&
+      str(lastError.message).indexOf("CF_CHALLENGE") < 0) {
+    throw new Error(channel + " CF_CHALLENGE：站點要求人機驗證，請完成人機驗證後重試");
+  }
+  throw lastError;
 }
 
 function dramaOf(sourceId, title, cover, catName, remark, onlineDate) {
@@ -880,9 +956,16 @@ module.exports = {
     // Chapters come from the fullest source (see primarySourceOf);
     // other sources are used by resolveMedia as fallback lines.
     const primary = primarySourceOf(sources);
-    const ordered = primary
+    let ordered = primary
       ? primary.links.slice().sort((a, b) => parseInt(a.nid, 10) - parseInt(b.nid, 10))
       : [];
+    // Version/line entries in one block are one film, not
+    // episodes (same guard as kkys, Chen 2027-01-01).
+    if (ordered.length > 1 && ordered.length <= 6 &&
+        ordered.every((l) => labelEpisodeNumber(l.label) === 0) &&
+        new Set(ordered.map((l) => str(l.label).trim())).size === ordered.length) {
+      ordered = [ordered[0]];
+    }
     const chapters = ordered.map((link) => ({
       id: host.chapterId(code, primary.sid + "-" + link.nid),
       source: host.source,

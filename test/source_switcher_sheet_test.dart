@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -291,6 +292,40 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     expect(result, isA<SourceGroup>());
     expect((result! as SourceGroup).id, 'xykk');
+  });
+
+  testWidgets(
+      'opening focuses the current source chip and scrolls it into view',
+      (tester) async {
+    final store = await create();
+    // Short surface: the last general source starts below the
+    // fold; focus must land on it AND bring it on screen so
+    // arrow keys continue from there (Chen 2027-01-01: 切換到
+    // xo 後焦點直接到 xo，不要上下找位置）.
+    await tester.binding.setSurfaceSize(const Size(800, 500));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final selectedId = store.sources.last.id;
+    await openSheet(tester, store, selectedId: selectedId);
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final primary = tester.binding.focusManager.primaryFocus;
+    expect(primary?.debugLabel, 'source-switcher-$selectedId');
+    final chip = find.byKey(ValueKey('home-source-choice-$selectedId'));
+    final rect = tester.getRect(chip);
+    expect(rect.top, greaterThanOrEqualTo(0));
+    expect(rect.bottom, lessThanOrEqualTo(500));
+
+    // Arrow up moves from the current source, not from the top.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    expect(
+      tester.binding.focusManager.primaryFocus?.debugLabel,
+      isNot('source-switcher-all'),
+    );
+    expect(
+      tester.binding.focusManager.primaryFocus?.debugLabel,
+      startsWith('source-switcher-'),
+    );
   });
 
   testWidgets('long-press drag reorders within group and persists',

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -79,6 +80,12 @@ type nativeCoverRepairVerdict struct {
 	primaryErr  error
 	cover       string
 	placeholder bool
+	// transientPrimary: the poster host reset/timed out/5xx'd.
+	// The poster exists; re-fetching the provider detail page
+	// per card (kkys detail ~8s on the slow domain) only queues
+	// the whole grid behind repair slots while the UI slot is
+	// held. External lookup still runs on the short budget.
+	transientPrimary bool
 }
 
 // nativeCoverPrimaryNoPoster reports primary-poster failures
@@ -598,7 +605,15 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 
 	// The catalogue can supply several artwork fields. Keep the original first,
 	// then try every other provider URL before another metadata or external lookup.
-	for _, candidate := range nativeUniqueCoverAddresses(drama.CoverCandidates...) {
+	// Multi-domain real-time failover: candidates on a host that is
+	// not cooling go before candidates on a busy/cooling host, so a
+	// busy domain never delays a healthy mirror of the same poster.
+	candidates := nativeUniqueCoverAddresses(drama.CoverCandidates...)
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return !cache.coverNodeOnCooldown(candidates[i]) &&
+			cache.coverNodeOnCooldown(candidates[j])
+	})
+	for _, candidate := range candidates {
 		if candidate == primaryAddress {
 			continue
 		}
@@ -671,6 +686,8 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 		cover:      primaryAddress,
 		placeholder: placeholderCoverURL ||
 			strings.Contains(primaryErr.Error(), "佔位圖"),
+		transientPrimary: primaryAddress != "" &&
+			nativeCoverTransientError(primaryErr),
 	}
 
 	// Refresh provider metadata only when no previously validated local poster
@@ -1210,7 +1227,14 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 	if cacheClass == "provider" && nativeCoverRetrySource(source) {
 		attempts = nativeCoverAttemptsForDrama(address, cache.downloader, drama, referer)
 	}
+	// Busy-host variants for every other source/class, same as the
+	// primary path: a repair candidate on a busy host must not be
+	// a single attempt that a node cooldown then skips outright.
+	attempts = append(attempts,
+		nativeCoverFallbackAttempts(source, address, referer)...)
 	startIndex := 0
+	nodeFailureAddress := ""
+	var nodeFailureErr error
 	sawAuthError := false
 	// Same matrix gate as the primary path: any failure or
 	// cooldown skip lets the Referer/UA variants run for
@@ -1234,14 +1258,17 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 				break
 			}
 			attempt := attempts[index]
-			if attempt.rootRefererRetry && !sawAuthError &&
-				!(nativeCoverRetrySource(source) && sawFailure) {
+			if attempt.rootRefererRetry && !sawAuthError && !sawFailure {
+				continue
+			}
+			if attempt.busyVariant && isPermanentMissingCover(downloadErr) {
 				continue
 			}
 			if force {
 				cache.clearCoverFailure(attempt.address, attempt.referer)
 			}
-			if !force && cache.coverNodeOnCooldown(attempt.address) {
+			if !force && !attempt.rootRefererRetry &&
+				cache.coverNodeOnCooldown(attempt.address) {
 				downloadErr = errors.New("海報節點暫時冷卻，略過重複請求")
 				sawFailure = true
 				continue
@@ -1272,8 +1299,15 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 			}
 			sawFailure = true
 			cache.noteCoverFailure(attempt.address, attempt.referer, downloadErr)
-			cache.noteCoverNodeFailure(attempt.address, downloadErr)
+			nodeFailureAddress = attempt.address
+			nodeFailureErr = downloadErr
 		}
+	}
+	// One node-failure note per fetch, not per variant: one card
+	// walking its variants must not cool the whole poster host
+	// for every other card (parity with the primary path).
+	if downloadErr != nil && nodeFailureErr != nil {
+		cache.noteCoverNodeFailure(nodeFailureAddress, nodeFailureErr)
 	}
 	<-cache.slots
 	if downloadErr != nil {
@@ -1402,8 +1436,11 @@ func (cache *nativeCoverCache) repairWithVerdict(ctx context.Context, drama nati
 			// placeholder gets the short budget so the card
 			// settles on its title artwork quickly; every
 			// other primary keeps the full chain budget.
-			work, cancel := context.WithTimeout(
-				ctx, nativeCoverRepairBudget(verdict.placeholder))
+			repairBudget := nativeCoverRepairBudget(verdict.placeholder)
+			if verdict.transientPrimary {
+				repairBudget = nativeCoverRepairBudgetPlaceholder
+			}
+			work, cancel := context.WithTimeout(ctx, repairBudget)
 			defer cancel()
 
 			// Resolve external poster metadata while the official provider
@@ -1419,7 +1456,12 @@ func (cache *nativeCoverCache) repairWithVerdict(ctx context.Context, drama nati
 				externalLookup = startNativeCoverExternalPosterLookup(work, cache.downloader, drama)
 			}
 
-			nativeAddresses, doubanID, nativeErr := cache.downloader.nativeCoverRecoveryMetadata(work, &drama)
+			var nativeAddresses []string
+			var doubanID string
+			var nativeErr error
+			if !verdict.transientPrimary {
+				nativeAddresses, doubanID, nativeErr = cache.downloader.nativeCoverRecoveryMetadata(work, &drama)
+			}
 			if !validDoubanSubjectID(drama.DoubanID) && validDoubanSubjectID(doubanID) {
 				drama.DoubanID = doubanID
 			}

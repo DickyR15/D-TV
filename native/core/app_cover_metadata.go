@@ -23,6 +23,9 @@ func providerCoverLooksLikePlaceholder(raw string) bool {
 		"placeholder", "loading", "no-image", "no_image", "noimage",
 		"default-cover", "default_cover", "no-cover", "no_cover",
 		"nocover", "transparent", "spacer",
+		// chaoliu age-gate artwork (/images/Eighteen_declaration_2023.png)
+		// is served on detail routes and must never bind as a poster.
+		"eighteen_declaration", "age-declaration", "age_declaration",
 	} {
 		if strings.Contains(value, marker) {
 			return true
@@ -64,7 +67,8 @@ func providerCoverLooksLikePlaceholder(raw string) bool {
 	switch base {
 	case "default.jpg", "default.jpeg", "default.png", "default.webp", "default.gif",
 		"blank.gif", "blank.jpg", "blank.png", "blank.webp",
-		"pixel.gif", "1x1.gif", "1x1.png", "no.jpg", "no.png":
+		"pixel.gif", "1x1.gif", "1x1.png", "no.jpg", "no.png",
+		"1v.jpg", "1v.png": // chaoliu site logo (Chen 2027-01-01)
 		return true
 	default:
 		return false

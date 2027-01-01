@@ -275,6 +275,7 @@ class _SavedLibraryState extends State<SavedLibrary> {
                     gridDelegate: dramaGridDelegate(
                       context,
                       constraints.maxWidth - 2 * padding,
+                      columnWidth: constraints.maxWidth,
                     ),
                     delegate: SliverChildBuilderDelegate(
                       (_, index) => _tile(items[index]),

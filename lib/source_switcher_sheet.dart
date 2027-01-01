@@ -119,6 +119,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
   String? _holdSourceId;
   String? _holdMenuSourceId;
   Timer? _holdTimer;
+  Timer? _focusRetryTimer;
   bool _busy = false;
 
   bool get _television => AppLayout.isTelevision(context);
@@ -127,17 +128,42 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
   void initState() {
     super.initState();
     _refreshFromStore();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_television) return;
-      // Initial TV focus lands on the current source (or 全部站源）.
-      final target = _tileFocus[widget.selectedId] ?? _tileFocus['all'];
-      target?.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _focusSelected());
+    // The slide-down transition can hand focus back to the
+    // opener; retry once after it settles if no chip holds it.
+    _focusRetryTimer = Timer(const Duration(milliseconds: 320), () {
+      if (!mounted) return;
+      if (_tileFocus.values.any((node) => node.hasPrimaryFocus)) return;
+      _focusSelected();
     });
+  }
+
+  /// Initial focus lands on the current source (or 全部站源） and
+  /// scrolls it into view, on TV remote and desktop keyboard
+  /// alike: reopening the menu after switching to a source far
+  /// down the list (xo in 限制級） used to focus it off-screen —
+  /// or not at all off TV — so Chen had to hunt up/down for
+  /// where the selection was (2027-01-01). Arrow keys continue
+  /// from that chip.
+  void _focusSelected() {
+    if (!mounted) return;
+    final target = _tileFocus[widget.selectedId] ?? _tileFocus['all'];
+    if (target == null) return;
+    target.requestFocus();
+    final chipContext = target.context;
+    if (chipContext != null) {
+      Scrollable.ensureVisible(
+        chipContext,
+        alignment: 0.5,
+        duration: const Duration(milliseconds: 200),
+      );
+    }
   }
 
   @override
   void dispose() {
     _holdTimer?.cancel();
+    _focusRetryTimer?.cancel();
     for (final node in _tileFocus.values) {
       node.dispose();
     }
@@ -236,8 +262,20 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
   }.contains(key);
 
   KeyEventResult _tileKey(SourceSite? site, KeyEvent event) {
-    if (!_television) return KeyEventResult.ignored;
     final key = event.logicalKey;
+    if (!_television) {
+      // Desktop keyboard: arrows ride default traversal from
+      // the initially focused current source; Enter/Space
+      // selects it (no long-press menu off TV).
+      if (site != null &&
+          _moveSourceId == null &&
+          _isConfirmKey(key) &&
+          event is KeyDownEvent) {
+        _select(SourceGroup(site.id, site.name, [site]));
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
     final moveId = _moveSourceId;
     if (moveId != null) {
       if (event is KeyDownEvent &&
@@ -378,9 +416,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
     bool dimmed = false,
   }) {
     final colors = Theme.of(context).colorScheme;
-    final borderColor = moving || (_television && focused)
-        ? colors.primary
-        : selected
+    final borderColor = moving || focused || selected
         ? colors.primary
         : colors.outlineVariant;
     return AnimatedContainer(
@@ -393,13 +429,13 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
           color: borderColor,
           width: moving
               ? 2.5
-              : (_television && focused) || selected
+              : focused || selected
               ? 1.8
               : 1,
         ),
         color: selected
             ? colors.primaryContainer
-            : _television && focused
+            : focused
             ? colors.primary.withValues(alpha: 0.08)
             : colors.surfaceContainerLow,
       ),
@@ -449,7 +485,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
     final moving = _moveSourceId == site.id;
     final dragEnabled = !_television && !_busy;
     final chip = Focus(
-      focusNode: _television ? _focusFor(site.id) : null,
+      focusNode: _focusFor(site.id),
       onKeyEvent: (node, event) => _tileKey(site, event),
       child: Builder(
         builder: (chipContext) {
@@ -465,7 +501,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
               // remote OK path goes through _tileKey above.
               onTap: () => _select(SourceGroup(site.id, site.name, [site])),
               child: PressScale(
-                focused: _television && hasFocus,
+                focused: hasFocus,
                 child: _chipFace(
                   site,
                   width: width,
@@ -520,9 +556,9 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
       child: Focus(
-        focusNode: _television ? _focusFor('all') : null,
+        focusNode: _focusFor('all'),
         onKeyEvent: (node, event) {
-          if (!_television || !_isConfirmKey(event.logicalKey)) {
+          if (!_isConfirmKey(event.logicalKey)) {
             return KeyEventResult.ignored;
           }
           if (event is KeyDownEvent) {
@@ -538,7 +574,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
               behavior: HitTestBehavior.opaque,
               onTap: () => _select(SourceGroup('all', '全部站源', _sources)),
               child: PressScale(
-                focused: _television && hasFocus,
+                focused: hasFocus,
                 focusedScale: 1.02,
                 child: AnimatedContainer(
                 duration: const Duration(milliseconds: 140),
@@ -546,14 +582,14 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
-                    color: (_television && hasFocus) || selected
+                    color: hasFocus || selected
                         ? colors.primary
                         : colors.outlineVariant,
-                    width: (_television && hasFocus) || selected ? 1.8 : 1,
+                    width: hasFocus || selected ? 1.8 : 1,
                   ),
                   color: selected
                       ? colors.primaryContainer
-                      : _television && hasFocus
+                      : hasFocus
                       ? colors.primary.withValues(alpha: 0.08)
                       : colors.surfaceContainerLow,
                 ),

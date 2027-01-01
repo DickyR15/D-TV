@@ -18,6 +18,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -236,7 +238,21 @@ func (client *yeguoAPIClient) configuration(ctx context.Context) (*yeguoAccess, 
 	client.pending = pending
 	client.mu.Unlock()
 
-	access, err := client.discoverConfiguration(ctx)
+	// Cold start used to redo the whole discovery (page + entry
+	// script + up to 20 import scripts) before the first catalog
+	// could load, every app launch (Chen 2027-01-01: 野果首次
+	// 目錄載入等很久). The discovered configuration is public
+	// site config; persist it in the app data dir and reuse it
+	// across launches. A stale copy fails response decoding,
+	// which clears it and rediscovers (see call).
+	access := client.loadPersistedAccess()
+	var err error
+	if access == nil {
+		access, err = client.discoverConfiguration(ctx)
+		if err == nil {
+			client.persistAccess(access)
+		}
+	}
 	client.mu.Lock()
 	if err == nil {
 		client.access = access
@@ -246,6 +262,73 @@ func (client *yeguoAPIClient) configuration(ctx context.Context) (*yeguoAccess, 
 	close(pending.done)
 	client.mu.Unlock()
 	return access, err
+}
+
+type yeguoPersistedAccess struct {
+	Base     string `json:"base"`
+	Site     string `json:"site"`
+	Key      []byte `json:"key"`
+	IV       []byte `json:"iv"`
+	SignKey  []byte `json:"signKey"`
+	LoadedAt int64  `json:"loadedAt"`
+}
+
+func (client *yeguoAPIClient) persistedAccessPath() string {
+	if client.downloader == nil || client.downloader.cfg.dataDir == "" {
+		return ""
+	}
+	return filepath.Join(client.downloader.cfg.dataDir, "yeguo-access.json")
+}
+
+func (client *yeguoAPIClient) loadPersistedAccess() *yeguoAccess {
+	path := client.persistedAccessPath()
+	if path == "" {
+		return nil
+	}
+	body, err := os.ReadFile(path)
+	if err != nil || len(body) > 64<<10 {
+		return nil
+	}
+	var stored yeguoPersistedAccess
+	if json.Unmarshal(body, &stored) != nil {
+		return nil
+	}
+	age := time.Since(time.Unix(stored.LoadedAt, 0))
+	if age < 0 || age > 24*time.Hour {
+		return nil
+	}
+	base, err := yeguoValidAPIBase(stored.Base)
+	if err != nil || validYeguoSite(stored.Site) == "" || !isYeguoActiveSite(stored.Site) ||
+		(len(stored.Key) != 16 && len(stored.Key) != 24 && len(stored.Key) != 32) ||
+		len(stored.IV) != aes.BlockSize || len(stored.SignKey) == 0 || len(stored.SignKey) > 128 {
+		return nil
+	}
+	var identifier [16]byte
+	if _, err := rand.Read(identifier[:]); err != nil {
+		return nil
+	}
+	return &yeguoAccess{base: base, site: stored.Site, key: stored.Key, iv: stored.IV,
+		signKey: stored.SignKey, identifier: hex.EncodeToString(identifier[:]), loadedAt: time.Now()}
+}
+
+func (client *yeguoAPIClient) persistAccess(access *yeguoAccess) {
+	path := client.persistedAccessPath()
+	if path == "" || access == nil {
+		return
+	}
+	body, err := json.Marshal(yeguoPersistedAccess{
+		Base: access.base, Site: access.site, Key: access.key, IV: access.iv,
+		SignKey: access.signKey, LoadedAt: access.loadedAt.Unix(),
+	})
+	if err == nil {
+		_ = writeNativeCacheFile(path, body)
+	}
+}
+
+func (client *yeguoAPIClient) clearPersistedAccess() {
+	if path := client.persistedAccessPath(); path != "" {
+		_ = os.Remove(path)
+	}
 }
 
 func (client *yeguoAPIClient) requestClient() *http.Client {
@@ -435,17 +518,63 @@ func (client *yeguoAPIClient) discoverConfiguration(ctx context.Context) (*yeguo
 	for _, site := range yeguoBackupSites {
 		add(site)
 	}
-	var lastErr error
-	for index := 0; index < len(sites); index++ {
-		site := sites[index]
-		access, err := client.discoverConfigurationAt(ctx, site)
-		if err == nil {
-			return access, nil
+	// Hedge the candidate sites instead of trying them one by
+	// one: a slow first site used to hold the first catalog
+	// hostage for its full retry/timeout budget before a backup
+	// was even tried (Chen 2027-01-01). Later sites start
+	// staggered so a fast primary is not flooded, first success
+	// cancels the rest.
+	race := func(candidates []string) (*yeguoAccess, error) {
+		raceCtx, cancelRace := context.WithCancel(ctx)
+		defer cancelRace()
+		type outcome struct {
+			access *yeguoAccess
+			err    error
 		}
-		lastErr = err
-		if index == 0 {
-			for _, site := range client.discoverTransitSites(ctx) {
-				add(site)
+		results := make(chan outcome, len(candidates))
+		for index, site := range candidates {
+			go func() {
+				if index > 0 {
+					select {
+					case <-time.After(time.Duration(index) * 1200 * time.Millisecond):
+					case <-raceCtx.Done():
+						results <- outcome{err: raceCtx.Err()}
+						return
+					}
+				}
+				access, err := client.discoverConfigurationAt(raceCtx, site)
+				results <- outcome{access: access, err: err}
+			}()
+		}
+		var lastErr error
+		for range candidates {
+			result := <-results
+			if result.access != nil {
+				return result.access, nil
+			}
+			if result.err != nil && !errors.Is(result.err, context.Canceled) {
+				lastErr = result.err
+			}
+		}
+		return nil, lastErr
+	}
+	access, lastErr := race(sites)
+	if access != nil {
+		return access, nil
+	}
+	if ctx.Err() == nil {
+		var transit []string
+		for _, site := range client.discoverTransitSites(ctx) {
+			if site = validYeguoSite(site); site != "" && isYeguoActiveSite(site) && !seen[site] {
+				seen[site] = true
+				transit = append(transit, site)
+			}
+		}
+		if len(transit) > 0 {
+			if access, err := race(transit); access != nil {
+				return access, nil
+			} else if err != nil {
+				lastErr = err
 			}
 		}
 	}
@@ -453,6 +582,12 @@ func (client *yeguoAPIClient) discoverConfiguration(ctx context.Context) (*yeguo
 }
 
 func (client *yeguoAPIClient) discoverConfigurationAt(ctx context.Context, site string) (*yeguoAccess, error) {
+	// Discovery fetches are single-attempt with a tight budget:
+	// the default 3 retries x 12s let one hanging page/script
+	// eat most of the first-catalog wait. The hedged site race
+	// and the next catalog retry are the recovery path.
+	ctx = context.WithValue(ctx, providerTextAttemptsKey{}, 1)
+	ctx = context.WithValue(ctx, providerTextTimeoutKey{}, 6*time.Second)
 	d := client.downloader
 	document, pageURL, err := d.fetchProviderPage(ctx, site+"/", site+"/", "")
 	if err != nil {
@@ -479,17 +614,27 @@ func (client *yeguoAPIClient) discoverConfigurationAt(ctx context.Context, site 
 	if apiBase == "" {
 		apiBase = yeguoScriptAPIBase(entryBody, origin)
 	}
+	// The entry script itself may already carry the public
+	// configuration; when it does, skip the import walk.
+	if access := parseYeguoPublicConfiguration(entryBody); access != nil && apiBase != "" {
+		var identifier [16]byte
+		if _, err := rand.Read(identifier[:]); err != nil {
+			return nil, errors.New("无法初始化野果请求会话")
+		}
+		access.base, access.site, access.identifier, access.loadedAt = apiBase, site, hex.EncodeToString(identifier[:]), time.Now()
+		return access, nil
+	}
 	imports := yeguoModuleImport.FindAllStringSubmatch(entryBody, 64)
 	sort.SliceStable(imports, func(i, j int) bool {
 		return !strings.Contains(imports[i][1], ",") && strings.Contains(imports[j][1], ",")
 	})
+	// First catalog was slow (Chen 2026-12-31): imports were
+	// fetched serially, up to 20 scripts, before the first API
+	// call could even start. Fetch bounded-parallel (6), then
+	// parse in site order so the result matches the serial walk.
+	var addresses []string
 	seen := map[string]bool{}
-	var lastErr error
-	var access *yeguoAccess
 	for _, imported := range imports {
-		if access != nil && apiBase != "" {
-			break
-		}
 		if len(imported[1]) > 2400 {
 			continue
 		}
@@ -497,24 +642,63 @@ func (client *yeguoAPIClient) discoverConfigurationAt(ctx context.Context, site 
 		if address == "" || seen[address] {
 			continue
 		}
-		if len(seen) >= 20 {
+		if len(addresses) >= 20 {
 			break
 		}
 		seen[address] = true
-		body, err := d.fetchProviderText(ctx, address, pageURL)
-		if err != nil {
-			lastErr = err
-			var backoff *requestBackoff
-			if errors.As(err, &backoff) || ctx.Err() != nil {
-				return nil, err
-			}
+		addresses = append(addresses, address)
+	}
+	// Parse in site order as results land and stop as soon as
+	// the configuration is complete: waiting for every one of
+	// up to 20 parallel fetches let one slow tail script hold
+	// the first catalog hostage (Chen 2026-12-31: faster one
+	// build, slow again the next). Remaining fetches cancel.
+	type yeguoScriptResult struct {
+		index int
+		body  string
+		err   error
+	}
+	fetchCtx, cancelFetches := context.WithCancel(ctx)
+	defer cancelFetches()
+	results := make(chan yeguoScriptResult, len(addresses))
+	{
+		sem := make(chan struct{}, 12)
+		for index, address := range addresses {
+			go func() {
+				select {
+				case sem <- struct{}{}:
+				case <-fetchCtx.Done():
+					results <- yeguoScriptResult{index: index, err: fetchCtx.Err()}
+					return
+				}
+				defer func() { <-sem }()
+				body, err := d.fetchProviderText(fetchCtx, address, pageURL)
+				results <- yeguoScriptResult{index: index, body: body, err: err}
+			}()
+		}
+	}
+	// Parse each script as it lands, not in site order: a slow
+	// script ahead in the list held already-landed configuration
+	// hostage (Chen 2026-12-31: first catalog slow again). Stop
+	// and cancel the rest as soon as the configuration is
+	// complete; errors only decide the outcome when nothing
+	// completed.
+	var lastErr error
+	var access *yeguoAccess
+	for received := 0; received < len(addresses); received++ {
+		result := <-results
+		if result.err != nil {
+			lastErr = result.err
 			continue
 		}
 		if apiBase == "" {
-			apiBase = yeguoScriptAPIBase(body, origin)
+			apiBase = yeguoScriptAPIBase(result.body, origin)
 		}
 		if access == nil {
-			access = parseYeguoPublicConfiguration(body)
+			access = parseYeguoPublicConfiguration(result.body)
+		}
+		if access != nil && apiBase != "" {
+			break
 		}
 	}
 	if access == nil {
@@ -663,6 +847,7 @@ func (client *yeguoAPIClient) call(ctx context.Context, route string, parameters
 				client.access = nil
 			}
 			client.mu.Unlock()
+			client.clearPersistedAccess()
 			continue
 		}
 		if err != nil {

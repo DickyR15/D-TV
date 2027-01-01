@@ -440,7 +440,7 @@ func (d *Downloader) fetchHuangguoAICatalogPageFiltered(ctx context.Context, pag
 		err   error
 	}
 	results := make([]categoryResult, len(categories))
-	slots := make(chan struct{}, 2)
+	slots := make(chan struct{}, 4)
 	var group sync.WaitGroup
 	for index, entry := range categories {
 		group.Add(1)

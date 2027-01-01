@@ -123,6 +123,16 @@ bool _isTransientCatalogError(String message) {
     'http 502',
     'http 503',
     'http 504',
+    // 紅果 intermittent empty/cooldown answers when
+    // switching back (Chen 2027-01-01: 切回紅果目錄載入
+    // 失敗，點重試才正常）: bounded auto-retry instead of
+    // surfacing the failure for a manual tap.
+    'empty_response',
+    'empty response',
+    'http 444',
+    'http 429',
+    'http_444',
+    'http_429',
     '502',
     '503',
     '504',
@@ -191,6 +201,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// must not open a second dialog.
   bool _verificationPromptOpen = false;
   List<Drama> _items = [];
+  final Set<String> _ikanbotCountRequested = {};
   bool _loading = true;
   bool _loadingMore = false;
   bool _hasMore = true;
@@ -1242,6 +1253,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         tooltip: dark ? '切換淺色主題' : '切換深色主題',
         constraints: compact
             ? const BoxConstraints.tightFor(width: 38, height: 38)
+            : AppLayout.isPad(context)
+            ? const BoxConstraints.tightFor(width: 52, height: 52)
             : null,
         onPressed: () {
           _resetBackConfirmation();
@@ -1395,6 +1408,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         : _localFilterSource,
     duoduoCatalog: _isDuoduoCatalog,
   );
+
+  /// Named active conditions under the category row (Chen
+  /// 2027-01-01): the badge count alone never said which
+  /// filters were selected.
+  List<String> get _activeFilterLabels {
+    final source = _remoteFilterSource.isNotEmpty
+        ? _remoteFilterSource
+        : _localFilterSource;
+    var groups = const <CatalogFilterGroup>[];
+    for (final entry in _lastFilterGroups.entries) {
+      if (entry.key.startsWith('$source|')) groups = entry.value;
+    }
+    final labels = catalogActiveFilterLabels(
+      widget.store.catalogView,
+      filterSource: source,
+      filterGroups: groups,
+      duoduoCatalog: _isDuoduoCatalog,
+    );
+    // Remote picks whose group names are not cached yet still
+    // show by value rather than disappearing.
+    if (labels.length < _activeFilterCount && source.isNotEmpty) {
+      for (final entry in widget.store.catalogView.filtersFor(source).entries) {
+        if (!labels.any((label) => label.endsWith('：${entry.value}'))) {
+          labels.add('篩選：${entry.value}');
+        }
+      }
+    }
+    return labels;
+  }
 
   /// 「清除全部篩選」 from an empty catalog: same reset the
   /// panel applies, reloading only when a remote selection
@@ -1937,6 +1979,53 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     unawaited(saveUserChange(context, () => widget.store.refreshDrama(drama)));
   }
 
+  /// 愛看機器人 cards state no episode count; the native enrich
+  /// is zero-wait so category switches never stall, but proven
+  /// counts previously only healed on a later re-read, leaving
+  /// some posters badgeless on screen (Chen 2027-01-01). After
+  /// the grid paints, prove unknown counts bounded in the
+  /// background and publish each so badges repaint in place.
+  void _scheduleIkanbotEpisodeCounts(List<Drama> items) {
+    final pending = <String, Drama>{};
+    for (final item in items) {
+      if (item.source != 'ikanbot' ||
+          item.episodes > 0 ||
+          item.sourceId.isEmpty ||
+          _ikanbotCountRequested.contains(item.sourceId)) {
+        continue;
+      }
+      pending[item.sourceId] = item;
+    }
+    if (pending.isEmpty) return;
+    _ikanbotCountRequested.addAll(pending.keys);
+    unawaited(() async {
+      Map<String, int> counts;
+      try {
+        counts = await widget.repository.catalogEpisodeCounts(
+          'ikanbot',
+          pending.keys.toList(),
+        );
+      } catch (_) {
+        return;
+      }
+      for (final entry in counts.entries) {
+        final item = pending[entry.key];
+        if (item == null || entry.value <= 0) continue;
+        widget.repository.catalogUpdates.publish(
+          Drama(
+            id: item.id,
+            source: item.source,
+            sourceId: item.sourceId,
+            title: item.title,
+            cover: item.cover,
+            episodes: entry.value,
+            badge: '共${entry.value}集',
+          ),
+        );
+      }
+    }());
+  }
+
   Future<void> _load({
     bool more = false,
     bool useCache = false,
@@ -2006,6 +2095,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // A cache-only refresh is advisory. An empty result means "no usable
       // cached snapshot right now", not "the user's catalog is empty".
       if (partial) return; // final round refreshes the library once
+      _scheduleIkanbotEpisodeCounts(result.items);
       if (cacheOnly && result.items.isEmpty) return;
       if (!cached) unawaited(widget.repository.flushCatalogCache());
       unawaited(
@@ -2053,6 +2143,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           onProgress: (result) => accept(result, partial: true),
         );
         if (result.items.isNotEmpty) _catalogEverLoaded = true;
+        // Empty catalog carrying a warning (紅果切回時暫時性
+        // 空回應）: retry boundedly behind the loading state
+        // instead of painting 目錄載入失敗/重試 for a manual
+        // tap that then succeeds (Chen 2027-01-01).
+        if (result.items.isEmpty &&
+            result.warning.isNotEmpty &&
+            !more &&
+            !cacheOnly &&
+            _items.isEmpty &&
+            attempt < 2) {
+          DiaryService.add(
+            '[Catalog] load_retry attempt=${attempt + 1} '
+            'empty-warning group=${group.id}',
+          );
+          await Future<void>.delayed(
+            Duration(milliseconds: attempt == 0 ? 1500 : 3000),
+          );
+          if (!mounted || generation != _generation) return;
+          continue;
+        }
         accept(result);
         return;
       } catch (error) {
@@ -2591,6 +2701,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setDialogState) => television
             ? TelevisionActionDialog(
+                compact: true,
                 title: '關於 D TV',
                 icon: Icons.info_outline_rounded,
                 message: '目前版本：${AppLayout.versionOf(context)}\n作者：$appAuthor',
@@ -3094,7 +3205,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             // themes; keep action icons readable over it.
             foregroundColor: fullWidthBrandBar ? Colors.white : null,
             toolbarHeight: compactBrandBar
-                ? 56
+                ? (formFactor == FormFactor.pad ? 68 : 56)
                 : wide
                 ? _brandBannerHeight(constraints.maxWidth) + 12
                 : null,
@@ -3139,7 +3250,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 const SizedBox(width: 8),
                 SizedBox(
                   width: searchFieldWidth,
-                  height: 48,
+                  height: formFactor == FormFactor.pad ? 52 : 48,
                   child: television
                       ? RemoteTarget(
                           key: const ValueKey('tv-search-trigger'),
@@ -3362,6 +3473,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   },
                   itemBuilder: (_) => [
                     PopupMenuItem(
+                      height: formFactor == FormFactor.pad ? 60 : 48,
                       value: 'users',
                       child: Focus(
                         key: const ValueKey('home-more-users-focus'),
@@ -3381,12 +3493,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         child: const Text('使用者管理'),
                       ),
                     ),
-                    const PopupMenuItem(
+                    PopupMenuItem(
+                      height: formFactor == FormFactor.pad ? 60 : 48,
                       value: 'settings',
                       child: Text('設定與備份'),
                     ),
-                    const PopupMenuItem(value: 'display', child: Text('介面模式')),
-                    const PopupMenuItem(
+                    PopupMenuItem(
+                      height: formFactor == FormFactor.pad ? 60 : 48,
+                      value: 'display',
+                      child: Text('介面模式'),
+                    ),
+                    PopupMenuItem(
+                      height: formFactor == FormFactor.pad ? 60 : 48,
                       value: 'about',
                       child: Text('關於$appName'),
                     ),
@@ -3613,8 +3731,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               )
             : iconOnly
             ? SizedBox(
-                width: 40,
-                height: 40,
+                width: AppLayout.isPad(context) ? 52 : 40,
+                height: AppLayout.isPad(context) ? 52 : 40,
                 child: Icon(
                   Icons.public_rounded,
                   size: 21,
@@ -3622,7 +3740,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ),
               )
             : Container(
-                height: 42,
+                height: AppLayout.isPad(context) ? 52 : 42,
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 decoration: BoxDecoration(
                   color: Theme.of(context).colorScheme.surfaceContainerHigh,
@@ -3733,59 +3851,64 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// Uses the full title area without obscuring the first row of posters.
   Widget _compactBrandHeader({required double width}) {
     final theme = Theme.of(context);
+    final pad = AppLayout.isPad(context);
     return SizedBox(
       width: width.clamp(150.0, 360.0).toDouble(),
-      height: 48,
+      height: pad ? 62 : 48,
       child: Row(
         children: [
-          const DtvBrandMark(size: 32),
+          DtvBrandMark(size: pad ? 38 : 32),
           const SizedBox(width: 10),
           Expanded(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'D TV',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: theme.colorScheme.onSurface,
-                    fontSize: 19,
-                    height: 1,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1.1,
-                    shadows: const [
-                      Shadow(color: Color(0x5533BFFF), blurRadius: 10),
-                    ],
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'D TV',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: theme.colorScheme.onSurface,
+                      fontSize: 19,
+                      height: 1,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.1,
+                      shadows: const [
+                        Shadow(color: Color(0x5533BFFF), blurRadius: 10),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '短劇・漫劇・AI 劇',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.5,
+                  const SizedBox(height: 2),
+                  Text(
+                    '短劇・漫劇・AI 劇',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.5,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 1),
-                const Text(
-                  '熱門榜單・收藏追劇・隨選即播',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: Color(0xFF70CFFF),
-                    fontSize: 8.5,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.2,
+                  const SizedBox(height: 1),
+                  const Text(
+                    '熱門榜單・收藏追劇・隨選即播',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Color(0xFF70CFFF),
+                      fontSize: 8.5,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.2,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ],
@@ -4097,12 +4220,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return KeyEventResult.ignored;
     }
 
-    final screenHeight = MediaQuery.sizeOf(context).height;
+    final screenSize = MediaQuery.sizeOf(context);
+    final screenHeight = screenSize.height;
     final scale = (screenHeight / 820.0).clamp(0.84, 1.08).toDouble();
-    // Desktop navigation is a compact fixed rail. Window width never changes
-    // the rail or button sizes, preventing a stretched, uneven sidebar.
-    final sideWidth = television ? 176.0 : 168.0;
-    final sideButtonWidth = sideWidth - 14.0;
+    final formFactor = AppLayout.formFactorOf(context);
+    final pad = formFactor == FormFactor.pad;
+    // Desktop window keeps a compact fixed rail; pad/car width scales
+    // with the screen so labels stay whole and touch targets grow.
+    final sideWidth = AppLayout.sideNavigationWidth(
+      screenSize.width,
+      formFactor,
+    );
+    final sideButtonWidth = sideWidth - (pad ? 24.0 : 14.0);
 
     Widget buildEntry(
       ({int tab, IconData icon, String label}) entry, {
@@ -4133,7 +4262,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           },
           label: entry.label,
           padding: EdgeInsets.symmetric(
-            horizontal: television ? 7 : 10,
+            horizontal: television ? 7 : (pad ? 14 : 10),
             vertical: verticalPadding,
           ),
           radius: 11,
@@ -4212,16 +4341,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     return LayoutBuilder(
       builder: (context, constraints) {
+        // Chen 2026-12-31: spacing grew but left text stayed
+        // small on Windows/macOS/Android. Label and icon grow
+        // with the widened rail on every non-TV form factor.
         final itemHeight = television
             ? 62.0
-            : (40.0 * scale).clamp(36.0, 44.0).toDouble();
+            : pad
+            ? 56.0
+            : (46.0 * scale).clamp(42.0, 50.0).toDouble();
         final iconSize = television
             ? 24.0
-            : (19.0 * scale).clamp(17.0, 20.0).toDouble();
+            : pad
+            ? 25.0
+            : (21.0 * scale).clamp(19.0, 22.0).toDouble();
         final labelSize = television
             ? 16.0
-            : (13.5 * scale).clamp(12.5, 14.5).toDouble();
-        final verticalPadding = television ? 7.0 : 1.0;
+            : pad
+            ? 17.5
+            : (15.5 * scale).clamp(14.5, 16.5).toDouble();
+        final verticalPadding = television ? 7.0 : (pad ? 6.0 : 1.0);
 
         return Focus(
           canRequestFocus: false,
@@ -4230,7 +4368,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           child: SizedBox(
             width: sideWidth,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
+              padding: EdgeInsets.symmetric(
+                horizontal: pad ? 12 : 7,
+                vertical: pad ? 10 : 6,
+              ),
               child: television
                   ? SingleChildScrollView(
                       child: Column(
@@ -4238,7 +4379,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         children: [
                           for (final entry in entries)
                             Padding(
-                              padding: const EdgeInsets.only(bottom: 5),
+                              padding: EdgeInsets.only(bottom: pad ? 10 : 5),
                               child: buildEntry(
                                 entry,
                                 itemHeight: itemHeight,
@@ -4256,7 +4397,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         children: [
                           for (final entry in entries)
                             Padding(
-                              padding: const EdgeInsets.only(bottom: 5),
+                              padding: EdgeInsets.only(bottom: pad ? 10 : 5),
                               child: buildEntry(
                                 entry,
                                 itemHeight: itemHeight,
@@ -4464,6 +4605,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ],
             ),
           ),
+        if ((!television || _tab == 8 || _searchResultsOnCurrentTab) &&
+            !_showRecommendations)
+          ActiveFilterSummary(labels: _activeFilterLabels),
         if (_showRecommendations)
           Expanded(
             child: GestureDetector(
@@ -4598,7 +4742,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                         crossAxisSpacing: gridSpacing,
                                         mainAxisSpacing: gridSpacing,
                                       )
-                                    : dramaGridDelegate(context, gridWidth),
+                                    : dramaGridDelegate(
+                                        context,
+                                        gridWidth,
+                                        columnWidth: constraints.maxWidth,
+                                      ),
                                 delegate: SliverChildBuilderDelegate(
                                   (_, index) => _catalogTile(items[index]),
                                   childCount: items.length,
@@ -4696,22 +4844,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   /// Poster density follows the selected form factor, not only viewport width.
-  int _posterColumns(double width) {
-    switch (AppLayout.formFactorOf(context)) {
-      case FormFactor.phone:
-        return 3;
-      case FormFactor.pad:
-        return (width / 180).floor().clamp(4, 9).toInt();
-      case FormFactor.window:
-        return desktopPosterColumnsForWidth(width);
-      case FormFactor.television:
-        return width >= 620
-            ? 5
-            : width >= 420
-            ? 3
-            : 2;
-    }
-  }
+  int _posterColumns(double width) =>
+      posterColumnsForWidth(AppLayout.formFactorOf(context), width);
 
   Widget _televisionGrid(
     List<Drama> items,

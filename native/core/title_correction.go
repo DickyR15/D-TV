@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,6 +45,13 @@ type knownTitleAlias struct {
 //     returns nothing and 訊號2 returns an unrelated film, so
 //     the 訊號 spellings need this table, not a live lookup.
 var knownTitleAliases = []knownTitleAlias{
+	// Taiwan release title vs mainland title (zh.wikipedia infobox,
+	// checked 2027-01-01): 臺灣譯名《飢餓遊戲：黎明收割》,
+	// mainland 《飢餓遊戲：收穫日出》.
+	{canonical: "飢餓遊戲：黎明收割", aliases: []string{
+		"飢餓遊戲收穫日出", "飢餓遊戲：收穫日出", "饥饿游戏：收获日出",
+		"飢餓遊戲前傳：黎明反擊",
+	}},
 	{canonical: "信號2", aliases: []string{
 		"訊號2", "讯号2", "第二個訊號", "第二个讯号",
 		"第二個信號", "第二个信号", "第二次訊號", "第二次信号",
@@ -90,6 +98,35 @@ func knownTitleCorrection(title, category string) string {
 		}
 	}
 	return ""
+}
+
+// knownTitleSameWork reports whether two titles name the same
+// work through the known alias table (canonical vs site alias,
+// alias vs alias): a 《信號2》 card opening a 《第二個訊號》
+// detail page is one work, and identity checks must not reject
+// it (Chen 2027-01-01: gimyai 信號2 identity-mismatch).
+// tvOnly entries stay out: 訊號 alone is a disambiguation term.
+func knownTitleSameWork(a, b string) bool {
+	left := normalizeBangumiPosterExactTitle(a)
+	right := normalizeBangumiPosterExactTitle(b)
+	if left == "" || right == "" {
+		return false
+	}
+	for _, entry := range knownTitleAliases {
+		if entry.tvOnly {
+			continue
+		}
+		names := map[string]bool{
+			normalizeBangumiPosterExactTitle(entry.canonical): true,
+		}
+		for _, alias := range entry.aliases {
+			names[normalizeBangumiPosterExactTitle(alias)] = true
+		}
+		if names[left] && names[right] {
+			return true
+		}
+	}
+	return false
 }
 
 // titleSearchAliases returns site-side names to retry a search
@@ -177,6 +214,7 @@ type titleLookupResult struct {
 	source    string // 豆瓣 / TMDB / 維基
 	canonical string // unique exact/alias hit's canonical title
 	ambiguous bool   // exact hits exist but cannot be narrowed to one
+	taiwan    bool   // explicit 臺灣譯名 from 維基: wins regional variants
 }
 
 // titleCorrectionEligible limits external lookups to the general
@@ -441,7 +479,9 @@ func (d *Downloader) wikipediaTitleLookup(ctx context.Context, drama nativeDrama
 	query.Set("action", "query")
 	query.Set("titles", drama.Title)
 	query.Set("redirects", "1")
-	query.Set("prop", "categories")
+	query.Set("prop", "categories|extracts")
+	query.Set("exintro", "1")
+	query.Set("explaintext", "1")
 	query.Set("cllimit", "50")
 	query.Set("format", "json")
 	query.Set("formatversion", "2")
@@ -450,6 +490,7 @@ func (d *Downloader) wikipediaTitleLookup(ctx context.Context, drama nativeDrama
 			Pages []struct {
 				Title      string `json:"title"`
 				Missing    bool   `json:"missing"`
+			Extract    string `json:"extract"`
 				Categories []struct {
 					Title string `json:"title"`
 				} `json:"categories"`
@@ -481,11 +522,96 @@ func (d *Downloader) wikipediaTitleLookup(ctx context.Context, drama nativeDrama
 			}
 		}
 		if work {
+			// Regional titles: zh.wikipedia article may be titled
+			// with the mainland name while the infobox/intro gives
+			// 臺灣譯名《X》. Taiwan wording wins for display
+			// (Chen 2027-01-01, all film sources).
+			if taiwan := taiwanTitleFromWikiExtract(page.Extract); taiwan != "" {
+				result.canonical = taiwan
+				result.taiwan = true
+				return result
+			}
 			result.canonical = strings.TrimSpace(page.Title)
 			return result
 		}
 	}
+	// Search fallback: site title may lack the colon or use a
+	// regional alias, so no exact page exists. Accept only a
+	// unique work article whose title/intro contains the site
+	// title exactly (normalized); prefer its Taiwan title.
+	search := url.Values{}
+	search.Set("action", "query")
+	search.Set("generator", "search")
+	search.Set("gsrsearch", drama.Title)
+	search.Set("gsrlimit", "5")
+	search.Set("prop", "categories|extracts")
+	search.Set("exintro", "1")
+	search.Set("explaintext", "1")
+	search.Set("cllimit", "50")
+	search.Set("format", "json")
+	search.Set("formatversion", "2")
+	var found struct {
+		Query struct {
+			Pages []struct {
+				Title      string `json:"title"`
+				Extract    string `json:"extract"`
+				Categories []struct {
+					Title string `json:"title"`
+				} `json:"categories"`
+			} `json:"pages"`
+		} `json:"query"`
+	}
+	if err := titleLookupGetJSON(ctx, client,
+		base+"/w/api.php?"+search.Encode(), nil, &found); err != nil {
+		return result
+	}
+	want := normalizeBangumiPosterExactTitle(drama.Title)
+	matches := map[string]bool{}
+	for _, page := range found.Query.Pages {
+		work := false
+		for _, category := range page.Categories {
+			if strings.Contains(category.Title, "消歧") {
+				work = false
+				break
+			}
+			for _, word := range []string{"電視劇", "电视剧", "電影", "电影", "動畫", "动画", "綜藝", "综艺"} {
+				if strings.Contains(category.Title, word) {
+					work = true
+				}
+			}
+		}
+		if !work {
+			continue
+		}
+		hay := normalizeBangumiPosterExactTitle(page.Title + page.Extract)
+		if want == "" || !strings.Contains(hay, want) {
+			continue
+		}
+		canonical := strings.TrimSpace(page.Title)
+		if taiwan := taiwanTitleFromWikiExtract(page.Extract); taiwan != "" {
+			canonical = taiwan
+		}
+		matches[canonical] = true
+	}
+	if len(matches) == 1 {
+		for canonical := range matches {
+			result.canonical = canonical
+		}
+	} else if len(matches) > 1 {
+		result.ambiguous = true
+	}
 	return result
+}
+
+var taiwanWikiTitlePattern = regexp.MustCompile(
+	`(?:臺灣|台灣)譯名[：:]?\s*《([^》]{2,60})》`)
+
+func taiwanTitleFromWikiExtract(extract string) string {
+	match := taiwanWikiTitlePattern.FindStringSubmatch(extract)
+	if match == nil {
+		return ""
+	}
+	return strings.TrimSpace(match[1])
 }
 
 // resolveExternalTitleCorrection runs the three lookups in
@@ -505,6 +631,7 @@ func (d *Downloader) resolveExternalTitleCorrection(ctx context.Context, drama n
 	go func() { results <- d.tmdbTitleLookup(ctx, drama) }()
 	go func() { results <- d.wikipediaTitleLookup(ctx, drama) }()
 	byKey := map[string]string{}
+	taiwanCanonical := ""
 	priority := map[string]int{"維基": 3, "TMDB": 2, "豆瓣": 1}
 	bestPriority := map[string]int{}
 	for range 3 {
@@ -515,11 +642,21 @@ func (d *Downloader) resolveExternalTitleCorrection(ctx context.Context, drama n
 		if lookup.canonical == "" {
 			continue
 		}
+		if lookup.taiwan {
+			taiwanCanonical = lookup.canonical
+		}
 		key := normalizeBangumiPosterExactTitle(lookup.canonical)
 		if priority[lookup.source] > bestPriority[key] {
 			bestPriority[key] = priority[lookup.source]
 			byKey[key] = lookup.canonical
 		}
+	}
+	if taiwanCanonical != "" {
+		if normalizeBangumiPosterExactTitle(taiwanCanonical) ==
+			normalizeBangumiPosterExactTitle(drama.Title) {
+			return ""
+		}
+		return taiwanCanonical
 	}
 	if len(byKey) != 1 {
 		return ""

@@ -19,6 +19,15 @@ import (
 )
 
 const nativeCoverFailureCacheFile = "failures-v1.json"
+
+// nativeCoverBusyCooldown bounds how long a transient busy-host
+// failure (reset/EOF/hang/5xx) suppresses retries. 90s turned one
+// busy edge node into a grid of title-only cards with no automatic
+// recovery (the UI does not auto-retry a cooldown answer); 20s
+// still bounds hammering while letting the card recover in place.
+// Rate limiting (429) and policy/permanent answers keep their
+// longer, deliberate cooldowns.
+const nativeCoverBusyCooldown = 20 * time.Second
 const nativeCoverFailureCacheMaxBytes = 1 << 20
 
 type nativeCoverHTTPStatusError struct{ StatusCode int }
@@ -39,11 +48,11 @@ func nativeCoverFailureCooldown(err error) time.Duration {
 			return 2 * time.Minute
 		default:
 			if statusErr.StatusCode >= 500 && statusErr.StatusCode <= 599 {
-				return 90 * time.Second
+				return nativeCoverBusyCooldown
 			}
 		}
 	}
-	return 90 * time.Second
+	return nativeCoverBusyCooldown
 }
 
 func nativeCoverFailureKey(address, referer string) string {
@@ -210,20 +219,20 @@ func nativeCoverNodeCooldown(err error) time.Duration {
 		case statusErr.StatusCode == 429:
 			return 2 * time.Minute
 		case statusErr.StatusCode >= 500 && statusErr.StatusCode <= 599:
-			return 90 * time.Second
+			return nativeCoverBusyCooldown
 		default:
 			return 0
 		}
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return 90 * time.Second
+		return nativeCoverBusyCooldown
 	}
 	if nativeCoverEOFOrTLSError(err) {
-		return 90 * time.Second
+		return nativeCoverBusyCooldown
 	}
 	var networkErr net.Error
 	if errors.As(err, &networkErr) {
-		return 90 * time.Second
+		return nativeCoverBusyCooldown
 	}
 	return 0
 }

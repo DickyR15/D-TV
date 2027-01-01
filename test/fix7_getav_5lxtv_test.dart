@@ -173,6 +173,12 @@ void main() {
       expect(script, contains('__next_f'));
       expect(script, contains('JSON.parse(pm[1])'));
       expect(script, contains('stitched: stitched ? 1 : 0'));
+      // stitched is read by posterDiag after the GetAV block:
+      // a block-scoped const there threw ReferenceError on
+      // every extraction, collapsing diag to {error} and
+      // hiding capFetchPending (Chen log 2027-01-01).
+      expect(script, contains('let stitched = false;'));
+      expect(script, isNot(contains('const stitched =')));
     });
 
     test('enclosing object is brace-matched, not first-close', () {

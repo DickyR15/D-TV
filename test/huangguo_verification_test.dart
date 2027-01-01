@@ -70,6 +70,11 @@ void main() {
       {'name': '下一頁', 'url': 'https://huangguo.video/videos?page=2'},
       {'name': '外站', 'url': 'https://evil.example/videos?category=9'},
       {'name': '黃果影片', 'url': 'https://huangguo.video/videos?category=1'},
+      // Language switcher (Chen 2026-12-30): 簡/繁/EN are
+      // mistaken categories, never chips.
+      {'name': '簡', 'url': 'https://huangguo.video/videos?category=91'},
+      {'name': '繁', 'url': 'https://huangguo.video/videos?category=92'},
+      {'name': 'EN', 'url': 'https://huangguo.video/videos?category=93'},
     ];
     final categories = verificationSiteCategories(config, rows);
     expect(categories.map((c) => c.name), ['全部', '都市', '古裝']);

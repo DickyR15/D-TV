@@ -216,6 +216,19 @@ func TestTMDBMatchingHelpers(t *testing.T) {
 	if got := tmdbSearchTitle("凡人修仙傳 第2季"); got != "凡人修仙傳" {
 		t.Fatalf("season strip = %q", got)
 	}
+	// 信號2 cast: canonical name has no TMDB/Douban entry;
+	// variants must include the site original and aliases
+	// (Douban indexes it as 第二个信号).
+	variants := tmdbCastTitleVariants(
+		nativeDrama{Title: "信號2", OriginalTitle: "第二個訊號 信號2"},
+		"信號2",
+	)
+	joined := strings.Join(variants, "|")
+	for _, want := range []string{"信號2", "第二個訊號 信號2", "第二个信号", "第二個信號"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("cast variants %q missing %q", joined, want)
+		}
+	}
 	if got := tmdbSearchTitle("測試電影 (2023)"); got != "測試電影" {
 		t.Fatalf("year strip = %q", got)
 	}

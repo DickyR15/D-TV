@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import 'horizontal_drag_scroll.dart';
 import 'remote_widgets.dart';
 import 'ui_localization.dart';
 
@@ -102,20 +104,139 @@ const siteAttributionNotice = '演員資料來源：站方。';
 /// name, and character underneath. Items are focusable so a TV remote
 /// can scroll the row; activating one searches the actor across
 /// all sources when [onActorTap] is wired (item 2).
-class TmdbCastRow extends StatelessWidget {
+class TmdbCastRow extends StatefulWidget {
   const TmdbCastRow({
     super.key,
     required this.cast,
     this.source = 'tmdb',
     this.onActorTap,
+    this.onExitLeft,
   });
 
   final List<TmdbCastMember> cast;
   final String source;
   final ValueChanged<String>? onActorTap;
 
+  /// TV: pressing left on the first cast member leaves the row
+  /// (detail page routes it to the 收藏 button in the left
+  /// column). Null lets default directional traversal decide.
+  final VoidCallback? onExitLeft;
+
+  @override
+  State<TmdbCastRow> createState() => _TmdbCastRowState();
+}
+
+class _TmdbCastRowState extends State<TmdbCastRow> {
+  final _controller = ScrollController();
+
+  /// One focus node per cast slot, grown on demand and kept for
+  /// the row's lifetime: the site-cast row is replaced by the
+  /// TMDB/Douban row in place, and reusing nodes by index keeps
+  /// a TV remote's place instead of dropping focus mid-navigation
+  /// (Chen 2027-01-01: 主演陣容 Android TV 遙控器也要左右選).
+  final _focusNodes = <FocusNode>[];
+
+  /// Last actor that held focus, tracked through onFocus. The
+  /// key handler falls back to it when the primary-focus lookup
+  /// misses (cast data replaced under the remote, focus node
+  /// momentarily detached), so a left press can never fall
+  /// through to geometric traversal and jump out of the row
+  /// before the first actor (Chen 2027-01-01 Android TV).
+  int? _focusedIndex;
+
+  void _ensureFocusNodes(int count) {
+    while (_focusNodes.length < count) {
+      _focusNodes.add(FocusNode(debugLabel: 'tmdb-cast-${_focusNodes.length}'));
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _ensureFocusNodes(widget.cast.length);
+  }
+
+  @override
+  void didUpdateWidget(TmdbCastRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _ensureFocusNodes(widget.cast.length);
+    // Cast replaced by a shorter list while the remote sits past
+    // its end: pull focus back to the new last actor instead of
+    // leaving it on a slot that no longer exists, where the next
+    // left press would escape the row.
+    final focused = _focusNodes.indexWhere((n) => n.hasPrimaryFocus);
+    if (focused >= widget.cast.length && widget.cast.isNotEmpty) {
+      _focusedIndex = widget.cast.length - 1;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.cast.isNotEmpty) {
+          _focusNodes[widget.cast.length - 1].requestFocus();
+        }
+      });
+    } else if (_focusedIndex != null && _focusedIndex! >= widget.cast.length) {
+      _focusedIndex = widget.cast.isEmpty ? null : widget.cast.length - 1;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    for (final node in _focusNodes) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  /// Explicit left/right movement inside the row. Default
+  /// directional traversal alone cannot be trusted here: the
+  /// next member may sit outside the viewport, and geometry
+  /// could jump to the refresh button or the episode grid
+  /// instead of the neighbouring actor. Up/down stay with
+  /// default traversal so the row can be entered and left
+  /// vertically; left on the first member exits via
+  /// [TmdbCastRow.onExitLeft] (or default traversal), and
+  /// right on the last member stays put.
+  KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.arrowLeft &&
+        key != LogicalKeyboardKey.arrowRight) {
+      return KeyEventResult.ignored;
+    }
+    var current = _focusNodes.indexWhere(
+      (candidate) => candidate.hasPrimaryFocus,
+    );
+    if (current < 0 || current >= widget.cast.length) {
+      final tracked = _focusedIndex;
+      if (tracked == null || widget.cast.isEmpty) {
+        return KeyEventResult.ignored;
+      }
+      current = tracked.clamp(0, widget.cast.length - 1).toInt();
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      if (current == 0) {
+        if (widget.onExitLeft == null) return KeyEventResult.ignored;
+        widget.onExitLeft!();
+        return KeyEventResult.handled;
+      }
+      _focusedIndex = current - 1;
+      _focusNodes[current - 1].requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (current >= widget.cast.length - 1) {
+      return KeyEventResult.handled;
+    }
+    _focusedIndex = current + 1;
+    _focusNodes[current + 1].requestFocus();
+    return KeyEventResult.handled;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final cast = widget.cast;
+    final source = widget.source;
+    final onActorTap = widget.onActorTap;
     if (cast.isEmpty) return const SizedBox.shrink();
     final colors = Theme.of(context).colorScheme;
     return Padding(
@@ -142,13 +263,43 @@ class TmdbCastRow extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           SizedBox(
-            height: 118,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: cast.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 6),
-              itemBuilder: (context, index) =>
-                  _CastItem(member: cast[index], onActorTap: onActorTap),
+            height: 100,
+            // Many cast members overflow the row: mouse drag and
+            // wheel scroll it sideways like the episode chips
+            // (Chen 2027-01-01: 主演陣容太多人要可以左右選), and
+            // a TV remote moves focus member to member with
+            // left/right (Chen 2027-01-01). Every member is built
+            // up front in a plain Row instead of a lazy ListView:
+            // an off-screen member that does not exist yet cannot
+            // receive remote focus, so traversal would stall or
+            // jump out of the row at the last visible actor.
+            // Cast rows are short (a dozen or so), so building
+            // them all costs nothing measurable.
+            child: Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: _handleKey,
+              child: HorizontalDragScroll(
+                controller: _controller,
+                child: SingleChildScrollView(
+                  controller: _controller,
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (var index = 0; index < cast.length; index++) ...[
+                        if (index > 0) const SizedBox(width: 4),
+                        _CastItem(
+                          member: cast[index],
+                          focusNode: _focusNodes[index],
+                          onActorTap: onActorTap,
+                          onFocus: () => _focusedIndex = index,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
             ),
           ),
           const SizedBox(height: 2),
@@ -167,10 +318,17 @@ class TmdbCastRow extends StatelessWidget {
 }
 
 class _CastItem extends StatelessWidget {
-  const _CastItem({required this.member, this.onActorTap});
+  const _CastItem({
+    required this.member,
+    this.focusNode,
+    this.onActorTap,
+    this.onFocus,
+  });
 
   final TmdbCastMember member;
+  final FocusNode? focusNode;
   final ValueChanged<String>? onActorTap;
+  final VoidCallback? onFocus;
 
   @override
   Widget build(BuildContext context) {
@@ -179,6 +337,15 @@ class _CastItem extends StatelessWidget {
     final character = uiTraditional(member.character);
     return RemoteTarget(
       key: ValueKey('tmdb-cast-${member.name}'),
+      focusNode: focusNode,
+      onFocus: onFocus,
+      // Centre the focused actor in the row viewport. The
+      // default keepVisibleAtEnd only keeps the actor's right
+      // edge visible, so walking left the focused actor slid
+      // off the left edge and the first actor was never seen
+      // before focus exited the row (Chen 2027-01-01).
+      scrollAlignment: 0.5,
+      scrollAlignmentPolicy: ScrollPositionAlignmentPolicy.explicit,
       label: character.isEmpty ? name : '$name，飾 $character',
       radius: 16,
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
@@ -186,7 +353,7 @@ class _CastItem extends StatelessWidget {
       // Traditional display form.
       onPressed: onActorTap == null ? () {} : () => onActorTap!(member.name),
       child: SizedBox(
-        width: 76,
+        width: 64,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -223,12 +390,12 @@ class _CastAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final initial = CircleAvatar(
-      radius: 28,
+      radius: 22,
       backgroundColor: colors.secondaryContainer,
       child: Text(
         castInitial(uiTraditional(member.name)),
         style: TextStyle(
-          fontSize: 22,
+          fontSize: 18,
           fontWeight: FontWeight.w700,
           color: colors.onSecondaryContainer,
         ),
@@ -238,11 +405,15 @@ class _CastAvatar extends StatelessWidget {
     return ClipOval(
       child: Image.network(
         member.profileUrl,
-        width: 56,
-        height: 56,
-        cacheWidth: 168,
-        cacheHeight: 168,
+        width: 44,
+        height: 44,
+        cacheWidth: 132,
+        cacheHeight: 132,
         fit: BoxFit.cover,
+        // Profile photos are portrait with the face in the upper
+        // third; a centre crop cuts foreheads/chins, so bias the
+        // crop upward to keep the face centred (Chen 2026-12-31).
+        alignment: const Alignment(0, -0.35),
         // A failed avatar download degrades to the initial circle; it
         // must never break the detail page.
         errorBuilder: (_, _, _) => initial,
@@ -257,21 +428,39 @@ class _CastAvatar extends StatelessWidget {
 /// the 主演 tag removed (Chen 2026-12-23 愛看機器人： the
 /// actor list chip repeated the 主演： chip below it).
 /// Cross-source: any non-主演 tag whose separator-split names
-/// mostly overlap the 主演 names is the same list again; the
-/// 主演 tag itself (and the cast row) stays untouched.
-List<String> detailVisibleTags(List<String> tags) {
+/// mostly overlap the 主演 names is the same list again.
+/// When the 主演陣容 row is actually present
+/// ([castRowVisible], Chen 2026-12-31) the 主演 tag itself is
+/// hidden too, since the row already shows the cast; when the
+/// row is absent (still loading, or TMDB/豆瓣/站方 all have no
+/// cast) the tag stays, so the names never vanish entirely.
+List<String> detailVisibleTags(
+  List<String> tags, {
+  bool castRowVisible = false,
+}) {
   bool isCastTag(String tag) {
     final trimmed = tag.trim();
     return trimmed.startsWith('主演') ||
         trimmed.startsWith('演员') ||
-        trimmed.startsWith('演員');
+        trimmed.startsWith('演員') ||
+        trimmed.startsWith('明星') ||
+        trimmed.startsWith('卡司');
   }
 
   final castNames = siteActorsFromTags(tags).map((m) => m.name).toSet();
-  if (castNames.length < 2) return tags;
+  if (castNames.length < 2) {
+    return castRowVisible
+        ? [
+            for (final tag in tags)
+              if (!isCastTag(tag)) tag,
+          ]
+        : tags;
+  }
   return [
     for (final tag in tags)
-      if (isCastTag(tag) || !_tagDuplicatesCast(tag, castNames)) tag,
+      if ((isCastTag(tag) && !castRowVisible) ||
+          (!isCastTag(tag) && !_tagDuplicatesCast(tag, castNames)))
+        tag,
   ];
 }
 
@@ -294,7 +483,7 @@ List<TmdbCastMember> siteActorsFromTags(List<String> tags) {
   for (final tag in tags) {
     final trimmed = tag.trim();
     String? rest;
-    for (final prefix in const ['主演', '演员', '演員']) {
+    for (final prefix in const ['主演', '演员', '演員', '明星', '卡司']) {
       if (trimmed.startsWith(prefix)) {
         rest = trimmed.substring(prefix.length).trim();
       }
@@ -345,15 +534,15 @@ class TmdbCastSkeleton extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           SizedBox(
-            height: 118,
+            height: 100,
             child: Row(
               children: [
                 for (var i = 0; i < 5; i++) ...[
                   CircleAvatar(
-                    radius: 30,
+                    radius: 22,
                     backgroundColor: colors.surfaceContainerHighest,
                   ),
-                  const SizedBox(width: 18),
+                  const SizedBox(width: 20),
                 ],
               ],
             ),

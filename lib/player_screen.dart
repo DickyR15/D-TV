@@ -4017,6 +4017,9 @@ class _PlayerScreenState extends State<PlayerScreen>
               await _setPlaybackProperty(platform, 'framedrop', frameDropMode);
             }
           }
+          for (final entry in playbackFastStartProperties.entries) {
+            await _setPlaybackProperty(platform, entry.key, entry.value);
+          }
           await _setPlaybackProperty(
             platform,
             'demuxer-lavf-o',

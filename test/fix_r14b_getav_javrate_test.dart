@@ -94,8 +94,8 @@ void main() {
       // covers[0] only.
       expect(script, contains('for (const candidate of (card.covers'));
       expect(script, isNot(contains("(card.covers || [])[0]")));
-      // Concurrency pool bounded at 7.
-      expect(script, contains('fetchState.active < 7'));
+      // Concurrency pool bounded at 12.
+      expect(script, contains('fetchState.active < 12'));
       expect(script, contains('__dtvPosterFetchState'));
     });
 

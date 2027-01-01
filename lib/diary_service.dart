@@ -177,6 +177,13 @@ class DiaryService {
     final path = nativeLogPath;
     if (path == null) return;
     final lines = <String>[];
+    // Cover/catalog/source events are the discriminating lines
+    // for poster and catalog failures; they used to be filtered
+    // out entirely, so an exported log for a blank-poster report
+    // held only old playback lines (Chen 2026-12-30). They are
+    // kept in their own bucket so a stream-event flood cannot
+    // evict them from the retained tail.
+    final stageLines = <String>[];
     for (final name in ['$path.1', path]) {
       RandomAccessFile? file;
       try {
@@ -192,7 +199,12 @@ class DiaryService {
           try {
             final event = jsonDecode(line) as Map<String, dynamic>;
             final name = event['event'] as String? ?? '';
-            if (name.startsWith('stream.') ||
+            if (name.startsWith('cover') ||
+                name.startsWith('catalog.') ||
+                name.startsWith('source.') ||
+                name.startsWith('manifest.')) {
+              stageLines.add(line);
+            } else if (name.startsWith('stream.') ||
                 name.startsWith('playback.') ||
                 name.startsWith('hongguo.') ||
                 name.startsWith('cast.')) {
@@ -206,10 +218,62 @@ class DiaryService {
         await file?.close();
       }
     }
-    _nativeText = lines
-        .skip(lines.length > 500 ? lines.length - 500 : 0)
-        .join('\n');
+    final retainedStage = stageLines.length > 200
+        ? stageLines.skip(stageLines.length - 200).toList()
+        : stageLines;
+    final retained = lines.length > 500 - retainedStage.length
+        ? lines.skip(lines.length - (500 - retainedStage.length)).toList()
+        : lines;
+    _nativeText = [...retainedStage, ...retained].join('\n');
     revision.value++;
+  }
+
+  /// Log line color by severity, not substring luck: a warn
+  /// line whose event name contains "failed"/"error"
+  /// (cover_failed, catalog.manifest_error) painted red and
+  /// read as a hard failure (Chen 2027-01-01: 紅色錯誤Log有
+  /// 需要修復嗎). Level wins when present; keyword coloring
+  /// only applies to level-less diary lines, and expected
+  /// guard/ad rejections stay neutral.
+  static Color entryColor(String entry) {
+    final lower = entry.toLowerCase();
+    if (RegExp(r'"level"\s*:\s*"error"').hasMatch(lower)) {
+      return const Color(0xFFFF6B6B);
+    }
+    if (RegExp(r'"level"\s*:\s*"warn(?:ing)?"').hasMatch(lower)) {
+      return const Color(0xFFFCC419);
+    }
+    if (lower.contains('guard-block') ||
+        lower.contains('embed-rejected') ||
+        lower.contains('stream-rejected') ||
+        lower.contains('challenge-empty') ||
+        lower.contains('harvest-empty')) {
+      return Colors.white70;
+    }
+    if (lower.contains('err') ||
+        lower.contains('fail') ||
+        lower.contains('異常') ||
+        lower.contains('失敗') ||
+        lower.contains('exception')) {
+      return const Color(0xFFFF6B6B);
+    }
+    if (lower.contains('成功') ||
+        lower.contains('ok') ||
+        lower.contains('success')) {
+      return const Color(0xFF51CF66);
+    }
+    if (lower.contains('open') ||
+        lower.contains('initialize') ||
+        lower.contains('play') ||
+        lower.contains('url')) {
+      return const Color(0xFF74C0FC);
+    }
+    if (lower.contains('warn') ||
+        lower.contains('403') ||
+        lower.contains('404')) {
+      return const Color(0xFFFCC419);
+    }
+    return Colors.white70;
   }
 
   /// Diagnostic filters are independent from personal watch history.
@@ -699,28 +763,7 @@ class _PlaybackLogListState extends State<_PlaybackLogList> {
           itemCount: widget.entries.length,
           itemBuilder: (context, index) {
             final item = widget.entries[widget.entries.length - 1 - index];
-            Color textColor = Colors.white70;
-            final lower = item.toLowerCase();
-            if (lower.contains('err') ||
-                lower.contains('fail') ||
-                lower.contains('異常') ||
-                lower.contains('失敗') ||
-                lower.contains('exception')) {
-              textColor = const Color(0xFFFF6B6B);
-            } else if (lower.contains('成功') ||
-                lower.contains('ok') ||
-                lower.contains('success')) {
-              textColor = const Color(0xFF51CF66);
-            } else if (lower.contains('open') ||
-                lower.contains('initialize') ||
-                lower.contains('play') ||
-                lower.contains('url')) {
-              textColor = const Color(0xFF74C0FC);
-            } else if (lower.contains('warn') ||
-                lower.contains('403') ||
-                lower.contains('404')) {
-              textColor = const Color(0xFFFCC419);
-            }
+            final textColor = DiaryService.entryColor(item);
             return Padding(
               padding: const EdgeInsets.symmetric(vertical: 2.0),
               child: SelectableText(

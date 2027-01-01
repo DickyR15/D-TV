@@ -58,10 +58,10 @@ var xykkPresetScript string
 var nunuyyPresetScript string
 
 const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe"
-const kkysPresetSHA256 = "2ea0122db4bef79b29c5bd9e7d56e641176f019c16f1d587e3bf7883e8b055a7"
-const fourkvmPresetSHA256 = "ff7e3dd08fb298a55d81fd1e2efef196e4e01b12d3b024ff6b3e48b53ba22242"
-const xykkPresetSHA256 = "c847dcf4a51363448d36b48ce9796e50ac73cf0c617fce0389d5a785a4acd245"
-const nunuyyPresetSHA256 = "ddd9d906c949bfac9e55e6db2ab7a4194651584c25da4749338cc0f26c83e12c"
+const kkysPresetSHA256 = "75314f9d584cafd0ed120e5ae0cbfe71ea3fb770ecef304d79ebbf935e77b0b3"
+const fourkvmPresetSHA256 = "a9c1bae21ee5631713ff43e47150a613a78525d38ae78fe5b2481580a61d293e"
+const xykkPresetSHA256 = "c7da2a48792cc8dccf836829d90131e596bbc282a83f98ddd3f05e62f18dd277"
+const nunuyyPresetSHA256 = "a5fe864172a2f5055b0358bb6218b10e3433ba7a2d6eaa53cb292fbdad0b11a5"
 
 // fourkvmSigningPlaceholder replaces the module's hardcoded site signing
 // constant in the bundled copy. The real material is injected by the host
@@ -112,15 +112,15 @@ func pureCorePresets() []pureCorePreset {
 	}, {
 		ID:       sourceKKYS,
 		Name:     "可可影視",
-		Version:  "1.0.505",
+		Version:  "1.0.506",
 		SHA256:   kkysPresetSHA256,
 		Kind:     "manifest",
 		Features: []string{"search", "categories"},
 		ApprovedDomains: []string{
-			"kkys20.com", "kkys24.com", "kkys25.com", "kkys26.com",
-			"jzxjlj.com",
+			"kkys01.com", "kkys20.com", "kkys24.com", "kkys25.com", "kkys26.com",
+			"jzxjlj.com", "crw279.com",
 		},
-		MediaDomains:   []string{"kkys20.com", "jzxjlj.com"},
+		MediaDomains:   []string{"kkys01.com", "kkys20.com", "kkys25.com", "jzxjlj.com", "crw279.com"},
 		DefaultEnabled: true,
 		Categories: []nativeCategory{
 			{ID: "1", Name: "電影"}, {ID: "2", Name: "連續劇"},
@@ -149,7 +149,7 @@ func pureCorePresets() []pureCorePreset {
 		script: fourkvmPresetScript,
 	}, {
 		ID:       sourceXYKK,
-		Name:     "小鴨看看",
+		Name:     "劇兔",
 		Version:  "1.0.557",
 		SHA256:   xykkPresetSHA256,
 		Kind:     "manifest",
@@ -157,10 +157,12 @@ func pureCorePresets() []pureCorePreset {
 		// Only the site itself: the module never fetches media CDNs
 		// (host fallback validates lines) and covers are returned as
 		// URLs for the cover pipeline, not fetched by the module.
+		// xykk.tv moved to gitube.tv (302, verified 2026-12-30);
+		// both stay approved for the module's domain failover.
 		ApprovedDomains: []string{
-			"xykk.tv",
+			"gitube.tv", "xykk.tv",
 		},
-		MediaDomains:   []string{"xykk.tv"},
+		MediaDomains:   []string{"gitube.tv", "xykk.tv"},
 		DefaultEnabled: true,
 		Categories: []nativeCategory{
 			{ID: "dm", Name: "動漫"}, {ID: "movies", Name: "電影"},
@@ -171,7 +173,7 @@ func pureCorePresets() []pureCorePreset {
 	}, {
 		ID:       sourceNunuyy,
 		Name:     "努努影院",
-		Version:  "1.0.427",
+		Version:  "1.0.428",
 		SHA256:   nunuyyPresetSHA256,
 		Kind:     "manifest",
 		Features: []string{"search", "suggestions", "recommendations", "categories"},

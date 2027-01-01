@@ -243,7 +243,18 @@ func (engine *nativeEngine) nativeTMDBCast(ctx context.Context, drama nativeDram
 	defer cancel()
 	var result tmdbCastResult
 	if key != "" {
-		result = tmdbLookupCast(work, client, key, drama, title, year)
+		// Alias variants: 《信號2》 has no TMDB/Douban entry
+		// under the canonical name (Douban indexes it as
+		// 第二个信号), so the cast row stayed empty while
+		// neighbouring works showed cast (Chen 2026-12-31).
+		// Try the site original title and known aliases,
+		// exact-match scoring unchanged per variant.
+		for _, variant := range tmdbCastTitleVariants(drama, title) {
+			result = tmdbLookupCast(work, client, key, drama, variant, year)
+			if result.Status == "ok" && len(result.Items) > 0 {
+				break
+			}
+		}
 		if result.Status == "ok" {
 			result.Source = "tmdb"
 		}
@@ -259,7 +270,16 @@ func (engine *nativeEngine) nativeTMDBCast(ctx context.Context, drama nativeDram
 	// (including a login/verification wall) fails closed and the
 	// TMDB result stands.
 	if key != "" && len(result.Items) < 3 {
-		if items := doubanLookupCast(work, client, drama, title, year); len(items) > len(result.Items) {
+		var items []tmdbCastMember
+		for _, variant := range tmdbCastTitleVariants(drama, title) {
+			if got := doubanLookupCast(work, client, drama, variant, year); len(got) > len(items) {
+				items = got
+			}
+			if len(items) >= 3 {
+				break
+			}
+		}
+		if len(items) > len(result.Items) {
 			result = tmdbCastResult{
 				Configured: key != "",
 				Status:     "ok",
@@ -286,6 +306,36 @@ func (engine *nativeEngine) nativeTMDBCast(ctx context.Context, drama nativeDram
 		tmdbCachePut(cacheKey, result)
 	}
 	return result
+}
+
+// tmdbCastTitleVariants lists search titles in order: the
+// canonical title, the site original title, and known aliases
+// in both directions (canonical -> aliases, alias -> canonical).
+func tmdbCastTitleVariants(drama nativeDrama, title string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(value string) {
+		value = tmdbSearchTitle(value)
+		if value != "" && !seen[value] {
+			seen[value] = true
+			out = append(out, value)
+		}
+	}
+	add(title)
+	add(drama.OriginalTitle)
+	for _, entry := range knownTitleAliases {
+		if entry.canonical == title {
+			for _, alias := range entry.aliases {
+				add(alias)
+			}
+		}
+		for _, alias := range entry.aliases {
+			if alias == title {
+				add(entry.canonical)
+			}
+		}
+	}
+	return out
 }
 
 func tmdbHTTPClient(engine *nativeEngine) *http.Client {
@@ -724,14 +774,14 @@ func siteActorsCast(drama nativeDrama) []tmdbCastMember {
 	var raw []string
 	for _, tag := range drama.Tags {
 		trimmed := strings.TrimSpace(tag)
-		for _, prefix := range []string{"主演", "演员", "演員"} {
+		for _, prefix := range []string{"主演", "演员", "演員", "明星", "卡司"} {
 			if strings.HasPrefix(trimmed, prefix) {
 				raw = append(raw, strings.TrimSpace(strings.TrimPrefix(trimmed, prefix)))
 			}
 		}
 	}
 	if len(raw) == 0 {
-		if match := regexp.MustCompile(`(?:主演|演员|演員)[：:\s]+([^\n。；;]{2,80})`).FindStringSubmatch(drama.Description); match != nil {
+		if match := regexp.MustCompile(`(?:主演|演员|演員|明星|卡司)[：:\s]+([^\n。；;]{2,80})`).FindStringSubmatch(drama.Description); match != nil {
 			raw = append(raw, match[1])
 		}
 	}

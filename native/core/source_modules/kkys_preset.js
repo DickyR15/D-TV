@@ -8,8 +8,8 @@
 // (HTTP 850); kkys20.com serves plain HTML. If a challenge page is ever
 // returned, fetchHtml throws CF_CHALLENGE so the app's browserFetch
 // self-heal can offer in-app verification.
-var SITE = "https://www.kkys20.com";
-var COVER_HOST = "https://vres.jzxjlj.com";
+var SITE = "https://www.kkys25.com";
+var COVER_HOST = "https://vres.crw279.com";
 var USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 
 var CATEGORIES = [
@@ -48,7 +48,36 @@ function isChallenge(status, body) {
   return head.indexOf("cdndefend") >= 0 || head.indexOf("Protected by cdndefend") >= 0;
 }
 
-function fetchHtml(url, referer, timeoutMs) {
+// Multi-domain real-time failover (Chen 2026-12-30): the site
+// answers on several approved domains; when one is busy
+// (transport failure, timeout, 5xx, or a challenge page) the same
+// path is retried at once on the next domain instead of failing
+// the whole catalog/detail/play resolve. kkys24 fronts some
+// networks with cdndefend, so it goes last; if every domain
+// challenges, the formal CF_CHALLENGE error still surfaces for
+// in-app human verification. The domain that last answered is
+// remembered for 10 minutes and tried first.
+// Order by measured page latency (2026-12-30: kkys25/kkys01
+// ~1.2s, kkys20 ~8s for the identical catalog page): a slow
+// domain that eventually answers never triggered failover, so
+// starting on the slowest domain made every catalog/detail
+// wait. kkys01 serves byte-identical catalog pages.
+var SITE_DOMAINS = [
+  "https://www.kkys25.com",
+  "https://www.kkys01.com",
+  "https://www.kkys20.com",
+  "https://www.kkys26.com",
+  "https://www.kkys24.com"
+];
+
+function siteDomainOf(url) {
+  for (var i = 0; i < SITE_DOMAINS.length; i++) {
+    if (String(url).indexOf(SITE_DOMAINS[i]) === 0) return SITE_DOMAINS[i];
+  }
+  return "";
+}
+
+function fetchHtmlOnce(url, referer, timeoutMs) {
   var res = host.fetch({
     url: url,
     headers: { Referer: referer || SITE + "/", "User-Agent": USER_AGENT },
@@ -65,9 +94,59 @@ function fetchHtml(url, referer, timeoutMs) {
   // line into a confusing empty result instead of a line failure the
   // host fallback can route around.
   if (res.status >= 400) {
-    throw new Error("可可影視請求失敗：HTTP " + res.status);
+    var failure = new Error("可可影視請求失敗：HTTP " + res.status);
+    failure.status = res.status;
+    throw failure;
   }
   return body;
+}
+
+function fetchHtml(url, referer, timeoutMs) {
+  var domain = siteDomainOf(url);
+  if (!domain) return fetchHtmlOnce(url, referer, timeoutMs);
+  var path = String(url).slice(domain.length);
+  var order = SITE_DOMAINS.slice();
+  try {
+    var preferred = host.cacheGet("kkys:site-domain");
+    var at = order.indexOf(preferred);
+    if (at > 0) order = [preferred].concat(order.slice(0, at), order.slice(at + 1));
+  } catch (ignored) {}
+  var lastError = null;
+  var sawChallenge = false;
+  for (var i = 0; i < order.length; i++) {
+    var candidate = order[i] + path;
+    var candidateReferer = referer;
+    var refererDomain = referer ? siteDomainOf(referer) : "";
+    if (refererDomain) candidateReferer = order[i] + String(referer).slice(refererDomain.length);
+    try {
+      // Bounded per-domain wait so a busy domain fails over in
+      // real time instead of holding the page for 25s.
+      var budget = Math.min(timeoutMs || 25000, i === 0 ? 8000 : 6000);
+      var startedAt = Date.now();
+      var body = fetchHtmlOnce(candidate, candidateReferer, budget);
+      // Remember only a domain that answered promptly; a slow
+      // success must not pin the next pages to the slow domain.
+      if (Date.now() - startedAt < 4000) {
+        try { host.cacheSet("kkys:site-domain", order[i], 10 * 60 * 1000); } catch (ignored) {}
+      }
+      return body;
+    } catch (error) {
+      lastError = error;
+      var message = String((error && error.message) || error || "");
+      if (message.indexOf("CF_CHALLENGE") >= 0) {
+        sawChallenge = true;
+        continue;
+      }
+      // A definitive client answer (404 etc.) is the same on
+      // every domain; only busy/transport/5xx failures switch.
+      if (error && error.status >= 400 && error.status < 500) throw error;
+    }
+  }
+  if (sawChallenge && lastError &&
+      String(lastError.message || "").indexOf("CF_CHALLENGE") < 0) {
+    throw new Error("可可影視 CF_CHALLENGE：站點要求人機驗證，請完成人機驗證後重試");
+  }
+  throw lastError;
 }
 
 function extract(pattern, text, index) {
@@ -451,8 +530,57 @@ function metaField(html, label) {
 }
 
 function detail(sourceId) {
-  var html = fetchHtml(SITE + "/detail/" + sourceId + ".html");
-  if (!html || html.indexOf("episode-list") < 0) {
+  // Detail identity is the numeric sourceId alone; the title
+  // (canonical or site alias) never participates, so a
+  // translation difference cannot make a work "not found"
+  // (Chen 2027-01-01 Cliff Booth). A 200 page without an
+  // episode-list is a shape problem, not proof of absence:
+  // try the other approved domains for the same id first, then
+  // distinguish a real detail page with no play lines yet
+  // from a page that is not this work at all.
+  var html = "";
+  var sawDetailPage = false;
+  var sawAppOnlyPage = false;
+  var lastError = null;
+  for (var di = 0; di < SITE_DOMAINS.length; di++) {
+    try {
+      var candidate = fetchHtmlOnce(
+        SITE_DOMAINS[di] + "/detail/" + sourceId + ".html",
+        SITE_DOMAINS[di] + "/", di === 0 ? 8000 : 6000);
+    } catch (error) {
+      lastError = error;
+      if (error && error.status >= 400 && error.status < 500) break;
+      continue;
+    }
+    if (candidate.indexOf("episode-list") >= 0) {
+      html = candidate;
+      break;
+    }
+    // Some works are officially app-only: the detail URL serves a
+    // download-the-mobile-app redirect notice instead of a detail
+    // page (Chen 2027-01-01, kkys01 detail screenshot). Keep trying
+    // the other approved domains for a playable page first; only
+    // when none has play lines report the official restriction,
+    // never 找不到這部影片 and never bypass it.
+    if (/下载安装手机\s*APP\s*观看|下載安裝手機\s*APP\s*觀看|请下载.*APP.*观看|請下載.*APP.*觀看/i.test(candidate)) {
+      sawAppOnlyPage = true;
+    }
+    if (candidate.indexOf("detail-desc") >= 0 ||
+        candidate.indexOf("detail-info-row") >= 0 ||
+        candidate.indexOf("/vod1/") >= 0) {
+      sawDetailPage = true;
+    }
+  }
+  if (!html) {
+    if (sawAppOnlyPage) {
+      throw new Error("可可影視官方僅供手機 APP 觀看，網頁無播放線路");
+    }
+    if (sawDetailPage) {
+      throw new Error("可可影視此作品尚無播放線路");
+    }
+    if (lastError && !(lastError.status >= 400 && lastError.status < 500)) {
+      throw lastError;
+    }
     throw new Error("可可影視找不到這部影片");
   }
   var title = extract("<title>([^<]+)</title>", html);
@@ -535,9 +663,28 @@ function detail(sourceId) {
   if (!best) {
     throw new Error("可可影視這部影片暫無可播放線路");
   }
+  // Movie/version folding: a film block may list several
+  // version/line entries （正片/HD/4K/語言版） with no episode
+  // numbers; those are lines of one film, not episodes 1..N
+  // (Chen 2027-01-01: 飢餓遊戲電影顯示共2集）. Keep the first
+  // as the single chapter; resolveMedia enumerates other
+  // source blocks as fallback lines. Real numbered episodes
+  // and date/variety labels keep every entry.
+  var bestLinks = best.links;
+  if (bestLinks.length > 1) {
+    var numbered = 0;
+    for (var v = 0; v < bestLinks.length; v++) {
+      var vLabel = String(bestLinks[v].label || "").trim();
+      if (!isVersionLabel(vLabel) && episodeNumberOf(vLabel) !== null) numbered++;
+    }
+    var movieLike = /電影|电影/.test(typeText) || tags.indexOf("電影") >= 0;
+    if (numbered === 0 && (movieLike || bestLinks.length <= 4)) {
+      bestLinks = [bestLinks[0]];
+    }
+  }
   var chapters = [];
-  for (var c = 0; c < best.links.length; c++) {
-    var link = best.links[c];
+  for (var c = 0; c < bestLinks.length; c++) {
+    var link = bestLinks[c];
     var rawLabel = String(link.label || "").trim();
     var versionLabel = isVersionLabel(rawLabel);
     var extracted = versionLabel ? null : episodeNumberOf(rawLabel);
@@ -549,7 +696,7 @@ function detail(sourceId) {
     var episodeTitle;
     if (versionLabel) {
       episodeTitle = rawLabel;
-    } else if (best.links.length === 1) {
+    } else if (bestLinks.length === 1) {
       episodeTitle = "1";
     } else if (extracted !== null) {
       episodeTitle = String(extracted);

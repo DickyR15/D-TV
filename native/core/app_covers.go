@@ -41,14 +41,24 @@ func nativeCoverFetchTimeout(source string) time.Duration {
 	if source == sourceDuoduo {
 		return nativeCoverDuoduoFetchBudget
 	}
-	return 25 * time.Second
+	// Every source: a busy poster host resets/hangs intermittently
+	// (kkys cover CDN first, Chen 2026-12-30; generalized to all
+	// sources the same day). A 25s primary budget held cards blank
+	// and delayed the provider/external repair chain.
+	return 15 * time.Second
 }
 
 func nativeCoverAlternativeTimeout(source, cacheClass string) time.Duration {
-	if source == sourceDuoduo && cacheClass == "provider" {
-		return nativeCoverDuoduoFallbackBudget
+	if source == sourceDuoduo {
+		if cacheClass == "provider" {
+			return nativeCoverDuoduoFallbackBudget
+		}
+		return 0
 	}
-	return 0
+	// Bound the whole alternative (primary + busy-host variants)
+	// like the primary fetch, instead of leaving it to the inner
+	// per-download cap alone.
+	return 15 * time.Second
 }
 func nativeCoverAttemptTimeout(source, address string, cacheClass ...string) time.Duration {
 	if source == sourceHongguo {
@@ -78,10 +88,16 @@ func nativeCoverAttemptTimeout(source, address string, cacheClass ...string) tim
 		// artwork host should not hold a poster card for the old 12s window.
 		return 4 * time.Second
 	}
-	return 12 * time.Second
+	// All remaining sources: 3.5s per attempt so a hanging busy
+	// host fails over to the no-Referer/desktop-UA variants (and
+	// then to repair) instead of holding a scheduler slot through
+	// three serial 6s waits (kkys grid all blank, Chen
+	// 2026-12-30). Posters are small; a host that cannot deliver
+	// one in 3.5s is busy, and the UI auto-retry re-asks.
+	return 3500 * time.Millisecond
 }
 
-const nativeCoverRepairConcurrency = 4
+const nativeCoverRepairConcurrency = 8
 
 type nativeCoverEntry struct {
 	size      int64
@@ -129,7 +145,7 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 		nodeFailures: map[string]time.Time{},
 		nodeStreaks:  map[string]int{},
 		// Match the six-request Flutter scheduler for the first visible grid.
-		slots:        make(chan struct{}, 6),
+		slots:        make(chan struct{}, 12),
 		limit:        nativeCoverCacheBytes,
 		refreshSlots: make(chan struct{}, 2),
 		repairSlots:  make(chan struct{}, nativeCoverRepairConcurrency), repairs: map[string]*nativeCoverRepair{},
@@ -323,6 +339,10 @@ type duoduoPosterAttempt struct {
 	// (2026-12-21) while the matrix existed. The group stays
 	// bounded by the fetch budget and per-variant cooldowns.
 	rootRefererRetry bool
+	// busyVariant marks nativeCoverFallbackAttempts: skipped after
+	// a permanent 404/410 so provider/external repair starts at
+	// once instead of re-asking a retired URL in other shapes.
+	busyVariant bool
 }
 
 // nativeCoverAuthError reports a 401/403 hotlink-policy answer, the
@@ -364,6 +384,135 @@ func nativeCoverRetrySource(source string) bool {
 		return true
 	}
 	return false
+}
+
+// nativeCoverShardAddresses returns the same poster path on the
+// interchangeable shard hosts of known poster CDNs (multi-domain
+// real-time failover, Chen 2026-12-30): one busy shard
+// (img9.doubanio / i0.hdslb) must not blank the card while its
+// siblings serve the identical path. Only groups evidenced in
+// this codebase are listed; unknown hosts are never guessed.
+func nativeCoverShardAddresses(address string) []string {
+	parsed, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || parsed == nil || !validNativeCoverURL(parsed) {
+		return nil
+	}
+	host := strings.ToLower(parsed.Hostname())
+	var shards []string
+	switch {
+	case strings.HasSuffix(host, ".doubanio.com"):
+		shards = []string{"img1.doubanio.com", "img3.doubanio.com", "img9.doubanio.com"}
+	case strings.HasSuffix(host, ".hdslb.com"):
+		shards = []string{"i0.hdslb.com", "i1.hdslb.com", "i2.hdslb.com"}
+	case host == "vres.jzxjlj.com":
+		// kkys covers are relative /vod1/... paths. The site's own
+		// resourceDomainChecker (verified 2026-12-30) now lists
+		// vres.crw279.com as the resource domain; the old
+		// vres.jzxjlj.com resets every connection and the site
+		// domains answer the same path with 403, so cached old-host
+		// covers heal onto the new host only.
+		shards = []string{"vres.crw279.com"}
+	default:
+		return nil
+	}
+	out := []string{}
+	for _, shard := range shards {
+		if shard == host {
+			continue
+		}
+		alternate := *parsed
+		alternate.Host = shard
+		out = append(out, alternate.String())
+	}
+	return out
+}
+
+// nativeCoverFallbackAttempts is the busy-host variant pair for
+// sources without their own retry matrix (manifest preset, MissAV,
+// ppp, madou, chaoliu, 黃果 family, 韓小圈, 愛看, 紅果, external
+// artwork, ...): after ANY primary failure — reset, EOF, hang,
+// 5xx, or a node/per-URL cooldown skip — retry the same address
+// with no Referer, then with the desktop UA. A busy edge node
+// often answers one shape while resetting another, and a cooldown
+// skip of the first attempt must not skip every variant and leave
+// a title-only card (kkys, Chen 2026-12-30, all sources).
+// Duoduo (origin+proxy pair) and retry-matrix sources already
+// walk equivalent variants; Jable keeps its verified paths.
+func nativeCoverFallbackAttempts(source, address, referer string) []duoduoPosterAttempt {
+	if source == sourceDuoduo || source == sourceJable {
+		return nil
+	}
+	attempts := []duoduoPosterAttempt{}
+	// Shard-domain failover first: same path, same Referer, a
+	// different (presumably less busy) domain. Retry-matrix
+	// sources get only these — their Referer/UA matrix already
+	// covers the shape variants.
+	for _, shard := range nativeCoverShardAddresses(address) {
+		attempts = append(attempts, duoduoPosterAttempt{
+			address: shard, referer: referer,
+			rootRefererRetry: true, busyVariant: true,
+		})
+	}
+	if nativeCoverRetrySource(source) {
+		if len(attempts) == 0 {
+			return nil
+		}
+		return attempts
+	}
+	if referer != "" {
+		attempts = append(attempts, duoduoPosterAttempt{
+			address: address, referer: "", rootRefererRetry: true, busyVariant: true,
+		})
+	}
+	attempts = append(attempts, duoduoPosterAttempt{
+		address: address, referer: "", userAgent: adultUserAgent,
+		rootRefererRetry: true, busyVariant: true,
+	})
+	// MissAV (d.surrit.com) and douban artwork (ikanbot): the host
+	// can answer 200 with a challenge HTML page (invalid image) or
+	// 404/418 on every shard while the poster exists (Chen log
+	// 2026-12-30: 31 MissAV cards, ikanbot douban 404/418). The
+	// wsrv edge fetches from a different network position and
+	// returns a resized JPEG; it is the last variant so a healthy
+	// origin still wins the race.
+	if host := coverAddressHost(address); host == "d.surrit.com" ||
+		strings.HasSuffix(host, ".doubanio.com") {
+		if proxyURL := duoduoPosterProxyURL(address); proxyURL != "" {
+			// Not busyVariant: a 404 from the origin is exactly
+			// when the edge copy must still run; the busy skip
+			// would drop it (Chen log 2027-01-01).
+			attempts = append(attempts, duoduoPosterAttempt{
+				address: proxyURL, referer: "https://wsrv.nl/",
+				rootRefererRetry: true,
+			})
+		}
+	}
+	return attempts
+}
+
+// dedupeDiagnosticLines collapses repeated lines in a joined
+// variant error ("站源未返回有效海報" once per variant, Chen log
+// 2027-01-01) so one cover_failed line stays one readable line.
+func dedupeDiagnosticLines(message string) string {
+	seen := map[string]bool{}
+	lines := []string{}
+	for _, line := range strings.Split(message, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || seen[line] {
+			continue
+		}
+		seen[line] = true
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func coverAddressHost(address string) string {
+	parsed, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || parsed == nil {
+		return ""
+	}
+	return strings.ToLower(parsed.Hostname())
 }
 
 // nativeCoverAttemptsForDrama is the poster attempt list for the
@@ -428,6 +577,27 @@ func nativeCoverAttemptsForDrama(
 		}
 	}
 	add(address, referer, "", "", len(attempts) > 0)
+	// huaduys posters sit on one external image host
+	// (aa.3010.top): every Referer/UA variant races the same
+	// slow host, so 12 cards x 4 variants saturated it and
+	// posters trickled in one by one with deadline-exceeded
+	// failures (Chen log 2027-01-01: 22 cover_failed, host
+	// aa.3010.top; previously normal before the variant race).
+	// The wsrv edge variant rides second in the race head: a
+	// different network position serving a resized JPEG, so a
+	// slow origin no longer gates the whole grid.
+	// MissAV (d.surrit.com) and douban artwork ride the same
+	// second position: their wsrv variant used to live only in
+	// nativeCoverFallbackAttempts, which retry-matrix sources
+	// never reach (early return) and whose busyVariant flag a
+	// 404 skips — so it never ran (Chen log 2027-01-01: 12
+	// MissAV cover_failed HTTP 404, no wsrv attempt).
+	if host := coverAddressHost(address); source == sourceHuaduys ||
+		host == "d.surrit.com" || strings.HasSuffix(host, ".doubanio.com") {
+		if proxyURL := duoduoPosterProxyURL(address); proxyURL != "" {
+			add(proxyURL, "https://wsrv.nl/", "", "", true)
+		}
+	}
 	// Most-likely-served first: homepage/no Referer, then the
 	// desktop UA the catalog itself was fetched with, then the
 	// https upgrade of an http address. The fetch budget is
@@ -489,7 +659,12 @@ func (cache *nativeCoverCache) recordDuoduoPosterAttempt(
 	if source == "" {
 		source = sourceFromDramaID(drama.ID)
 	}
-	if source != sourceDuoduo {
+	// wsrv edge attempts log for every source: MissAV's
+	// cover_failed 404s carried no attempt lines (this
+	// recorder was duoduo-only), so Chen's log could not
+	// prove the edge fallback ran at all (2027-01-01).
+	if source != sourceDuoduo &&
+		coverAddressHost(attempt.address) != "wsrv.nl" {
 		return
 	}
 	parsed, parseErr := url.Parse(strings.TrimSpace(attempt.address))
@@ -508,7 +683,11 @@ func (cache *nativeCoverCache) recordDuoduoPosterAttempt(
 		// verified image is a measured hedge loss, not a host failure.
 		result = "hedge_cancelled"
 	} else if err != nil {
-		level = "warn"
+		// One route of a raced pair failing is not a poster
+		// failure: the competing route usually lands the bytes
+		// (Chen log 2027-01-01: wsrv io_error, origin success
+		// 200ms later, shown red). Keep info; cover_failed
+		// warns once if every route fails.
 		result = nativeStreamError(err)
 		if result == "io_error" {
 			message := strings.ToLower(err.Error())
@@ -773,6 +952,114 @@ func (cache *nativeCoverCache) downloadDuoduoPosterPair(
 	}
 }
 
+// nativeCoverRaceStagger is the hedge delay between starting
+// consecutive poster attempts in the raced busy-host path.
+const nativeCoverRaceStagger = 600 * time.Millisecond
+
+// downloadCoverAttemptsRaced runs the busy-host attempt set
+// (primary + shard/mirror domains + Referer/UA variants) as a
+// staggered race instead of a serial walk: each next attempt
+// starts 600ms after the previous one (or immediately on its
+// failure), the first fully validated image wins and cancels
+// the rest. Serially, a hanging kkys cover CDN cost 3.5s per
+// variant — over 10s of blank card before repair even started
+// (Chen 2026-12-30, title posters across the grid). Eligibility
+// mirrors the serial loop: the first attempt still respects
+// node/per-URL cooldowns, variants always run.
+func (cache *nativeCoverCache) downloadCoverAttemptsRaced(
+	ctx context.Context,
+	drama nativeDrama,
+	source string,
+	attempts []duoduoPosterAttempt,
+) ([]byte, error) {
+	type attemptResult struct {
+		data []byte
+		err  error
+	}
+	eligible := make([]bool, len(attempts))
+	eligibleCount := 0
+	for index, attempt := range attempts {
+		if attempt.rootRefererRetry ||
+			(!cache.coverNodeOnCooldown(attempt.address) &&
+				!cache.coverOnCooldown(attempt.address, attempt.referer)) {
+			eligible[index] = true
+			eligibleCount++
+		}
+	}
+	if eligibleCount == 0 {
+		return nil, errors.New("海報節點暫時冷卻，略過重複請求")
+	}
+	raceCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan attemptResult, len(attempts))
+	launched := make([]bool, len(attempts))
+	launchedCount := 0
+	completed := 0
+	next := 0
+	launchNext := func() bool {
+		for next < len(attempts) && !eligible[next] {
+			next++
+		}
+		if next >= len(attempts) {
+			return false
+		}
+		index := next
+		next++
+		launched[index] = true
+		launchedCount++
+		attempt := attempts[index]
+		go func() {
+			started := time.Now()
+			attemptCtx, attemptCancel := context.WithTimeout(
+				raceCtx, nativeCoverAttemptTimeout(source, attempt.address),
+			)
+			data, requestErr := cache.downloadAttempt(
+				attemptCtx, attempt.address, attempt.referer, source, "",
+				attempt.userAgent, attempt.accept,
+			)
+			attemptCancel()
+			cache.recordDuoduoPosterAttempt(drama, attempt, index+1, started, data, requestErr)
+			if requestErr == nil {
+				cache.clearCoverFailure(attempt.address, attempt.referer)
+				cache.clearCoverNodeFailure(attempt.address)
+			} else if !errors.Is(requestErr, context.Canceled) {
+				cache.noteCoverFailure(attempt.address, attempt.referer, requestErr)
+			}
+			results <- attemptResult{data: data, err: requestErr}
+		}()
+		return true
+	}
+	launchNext()
+	var failures []error
+	for {
+		if completed == launchedCount && next >= len(attempts) {
+			if len(failures) == 0 {
+				return nil, errors.New("海報下載失敗")
+			}
+			return nil, errors.Join(failures...)
+		}
+		timer := time.NewTimer(nativeCoverRaceStagger)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+			launchNext()
+		case result := <-results:
+			timer.Stop()
+			completed++
+			if result.err == nil {
+				cancel()
+				return result.data, nil
+			}
+			failures = append(failures, result.err)
+			// A fast failure starts the next attempt at once
+			// instead of waiting out the stagger.
+			launchNext()
+		}
+	}
+}
+
 func duoduoPosterAttempts(address, referer string) []duoduoPosterAttempt {
 	var attempts []duoduoPosterAttempt
 	seen := map[string]bool{}
@@ -862,6 +1149,8 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 		if nativeCoverRetrySource(source) {
 			attempts = nativeCoverAttemptsForDrama(drama.Cover, cache.downloader, drama, referer)
 		}
+		attempts = append(attempts,
+			nativeCoverFallbackAttempts(source, drama.Cover, referer)...)
 		for _, attempt := range attempts {
 			cache.clearCoverFailure(attempt.address, attempt.referer)
 		}
@@ -960,19 +1249,33 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 					drama.Cover, cache.downloader, drama, referer,
 				)
 			}
-			if isManifestPresetSource(coverSource) && referer != "" {
-				// kkys/fourkvm cover CDNs may hotlink-reject the site
-				// Referer while serving the same image without one.
-				// Retry once with no Referer, only after a 401/403.
-				attempts = append(attempts, duoduoPosterAttempt{
-					address: drama.Cover, referer: "", rootRefererRetry: true,
-				})
-			}
+			// Busy-host variants for every source without its own
+			// matrix (see nativeCoverFallbackAttempts).
+			attempts = append(attempts,
+				nativeCoverFallbackAttempts(coverSource, drama.Cover, referer)...)
 			startIndex := 0
 			nodeFailureAddress := ""
 			var nodeFailureErr error
 			if coverSource == sourceDuoduo {
 				data, startIndex, err = cache.downloadDuoduoPosterPair(ctx, drama, attempts)
+			} else if coverSource != sourceHongguo && len(attempts) > 1 {
+				// Busy-host and retry-matrix sources race their
+				// variants/mirrors instead of walking serially:
+				// javrate first posters all stalled on variant 1
+				// then landed together (Chen 2027-01-01).
+				// Retry-matrix races only the head variants;
+				// the serial walk remains as tail fallback.
+				raceAttempts := attempts
+				startIndex = len(attempts)
+				if nativeCoverRetrySource(coverSource) && len(attempts) > 4 {
+					raceAttempts = attempts[:4]
+					startIndex = 4
+				}
+				data, err = cache.downloadCoverAttemptsRaced(ctx, drama, coverSource, raceAttempts)
+				if err != nil {
+					nodeFailureAddress = drama.Cover
+					nodeFailureErr = err
+				}
 			}
 			if startIndex == 0 || err != nil {
 				sawAuthError := nativeCoverPolicyError(err)
@@ -990,8 +1293,10 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 						break
 					}
 					attempt := attempts[index]
-					if attempt.rootRefererRetry && !sawAuthError &&
-						!(nativeCoverRetrySource(coverSource) && sawFailure) {
+					if attempt.rootRefererRetry && !sawAuthError && !sawFailure {
+						continue
+					}
+					if attempt.busyVariant && isPermanentMissingCover(err) {
 						continue
 					}
 					// The retry matrix's variants must run even
@@ -1124,7 +1429,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 		cache.downloader.recordDiagnostic(diagnosticEvent{
 			Level: "warn", Event: "cover_failed", Source: drama.Source,
 			DramaID: drama.ID, Host: host, HTTPStatus: status,
-			Message: err.Error(),
+			Message: dedupeDiagnosticLines(err.Error()),
 		})
 	}
 }
@@ -1166,7 +1471,7 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 	}
 	request.Header.Set("Sec-Fetch-Mode", "no-cors")
 	request.Header.Set("Sec-Fetch-Dest", "image")
-	if nativeCoverRetrySource(source) {
+	if source != sourceJable {
 		// Browser-shaped image request: the catalog itself was
 		// fetched with a desktop Chrome UA + Accept-Language,
 		// while poster downloads went out with neither language
@@ -1391,6 +1696,74 @@ func nativeSitePlaceholderPoster(data []byte) bool {
 	return nativeBrightGrayPlaceholderPoster(data, 400, 560, 131072)
 }
 
+// nativeChaoliuLogoPoster reports chaoliu's site logo served
+// as poster artwork: a near-black field with a white ring/V
+// glyph and no colour at all (Chen 2027-01-01: 200GANA-3418,
+// 300MIUM-1390, 393OTIM-672 cards all showed the same black
+// ring after the imgstream2 host and 1v.jpg URL fixes — the
+// logo bytes also arrive under per-work poster addresses and
+// from cover files cached by older builds, so URL heuristics
+// cannot see it; only the pixels can). Scoped to chaoliu and
+// to a two-tone neutral shape: >=70% near-black neutral,
+// the rest near-white neutral, <2% coloured or mid-tone
+// pixels. Real artwork — even a dark cover — carries colour
+// or mid-tones well past that bound.
+func nativeChaoliuLogoPoster(data []byte) bool {
+	// Bounds cover og:image-sized copies of the logo too
+	// (1200x630-class, well past the old 800px/128KiB caps —
+	// Chen 2027-01-01 detail page still showed the ring).
+	// Sampling step grows with the image so the decode/scan
+	// cost stays bounded on real large posters.
+	if len(data) == 0 || len(data) > 4194304 {
+		return false
+	}
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || config.Width < 64 || config.Height < 64 ||
+		config.Width > 3000 || config.Height > 3000 {
+		return false
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return false
+	}
+	step := 2
+	if config.Width > 800 || config.Height > 800 {
+		step = 6
+	}
+	bounds := img.Bounds()
+	total, nearBlack, nearWhite, other := 0, 0, 0, 0
+	for y := bounds.Min.Y; y < bounds.Max.Y; y += step {
+		for x := bounds.Min.X; x < bounds.Max.X; x += step {
+			r, g, b, _ := img.At(x, y).RGBA()
+			r, g, b = r>>8, g>>8, b>>8
+			total++
+			hi, lo := r, r
+			if g > hi {
+				hi = g
+			}
+			if b > hi {
+				hi = b
+			}
+			if g < lo {
+				lo = g
+			}
+			if b < lo {
+				lo = b
+			}
+			switch {
+			case hi-lo <= 12 && hi <= 40:
+				nearBlack++
+			case hi-lo <= 12 && lo >= 200:
+				nearWhite++
+			default:
+				other++
+			}
+		}
+	}
+	return total > 0 && nearBlack*100 >= total*70 &&
+		nearWhite > 0 && other*100 <= total*3
+}
+
 func nativeBrightGrayPlaceholderPoster(data []byte, maxWidth, maxHeight, maxBytes int) bool {
 	if len(data) == 0 || len(data) > maxBytes {
 		return false
@@ -1448,8 +1821,12 @@ func nativeCoverCacheImageValid(source, cacheClass, path string) bool {
 		return false
 	}
 	duoduoProvider := source == sourceDuoduo && cacheClass == "provider"
+	// chaoliu is excluded from the large-file shortcut: its
+	// cached logo can exceed 128KiB at og:image size and was
+	// served for the whole TTL without ever being checked.
 	if !duoduoProvider && !nativeCoverRetrySource(source) &&
-		source != sourceNunuyy && info.Size() > 131072 {
+		source != sourceNunuyy && source != sourceChaoliu &&
+		info.Size() > 131072 {
 		return true
 	}
 	data, err := os.ReadFile(path)
@@ -1468,6 +1845,11 @@ func nativeCoverCacheImageValid(source, cacheClass, path string) bool {
 		return !nativeNunuyyPlaceholderPoster(data)
 	}
 	if nativeSitePlaceholderPoster(data) {
+		return false
+	}
+	if source == sourceChaoliu && nativeChaoliuLogoPoster(data) {
+		// Logo bytes cached by an older build must be evicted
+		// so the real poster (or repair) runs on first read.
 		return false
 	}
 	if duoduoProvider || nativeCoverRetrySource(source) {
@@ -1505,6 +1887,9 @@ func (cache *nativeCoverCache) downloadAttempt(
 	}
 	if source == sourceNunuyy && nativeNunuyyPlaceholderPoster(data) {
 		return nil, fmt.Errorf("%w：努努影院海報為站方佔位圖", errNativeCoverInvalidImage)
+	}
+	if source == sourceChaoliu && nativeChaoliuLogoPoster(data) {
+		return nil, fmt.Errorf("%w：chaoliu 海報為站方 logo", errNativeCoverInvalidImage)
 	}
 	if nativeSitePlaceholderPoster(data) {
 		// Same bright-gray no-poster shape on any source

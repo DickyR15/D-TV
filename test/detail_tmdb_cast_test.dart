@@ -137,6 +137,73 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('cast row present hides the left 主演 string', (tester) async {
+    const drama = Drama(
+      id: 'fourkvm:zise',
+      source: 'fourkvm',
+      title: '紫色大麗花',
+      episodes: 12,
+      tags: ['2026', '劇情', '主演：賈靜雯/陳靖可/趙志偉'],
+    );
+    final repository = _CastFixtureRepository(
+      episodeCount: 12,
+      castMembers: const [
+        TmdbCastMember(name: '賈靜雯', character: 'Xin Lihua'),
+        TmdbCastMember(name: '陳靖可', character: 'Qiu Yue'),
+      ],
+    );
+    await _pumpDetail(tester, drama: drama, repository: repository);
+
+    expect(find.text('主演陣容'), findsOneWidget);
+    expect(find.textContaining('主演：'), findsNothing);
+    expect(find.text('劇情'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('no cast row keeps the left 主演 string', (tester) async {
+    // Hongguo never gets the cast row, so its 主演 tag is the only
+    // cast display and must stay.
+    const drama = Drama(
+      id: 'hongguo:200',
+      source: 'hongguo',
+      title: '測試短劇',
+      episodes: 12,
+      tags: ['主演：甲演員/乙演員'],
+    );
+    final repository = _CastFixtureRepository(episodeCount: 12);
+    await _pumpDetail(tester, drama: drama, repository: repository);
+
+    expect(find.text('主演陣容'), findsNothing);
+    expect(find.text('主演：甲演員/乙演員'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('detailVisibleTags hides cast tag only when row visible', () {
+    const tags = ['2026', '主演：甲演員/乙演員'];
+    expect(detailVisibleTags(tags), tags);
+    expect(detailVisibleTags(tags, castRowVisible: true), ['2026']);
+    // Single-name cast tag follows the same rule.
+    expect(detailVisibleTags(['主演：甲演員']), ['主演：甲演員']);
+    expect(
+      detailVisibleTags(['主演：甲演員'], castRowVisible: true),
+      isEmpty,
+    );
+  });
+
+  testWidgets('maximized window detail uses the width, not centre only', (
+    tester,
+  ) async {
+    final repository = _CastFixtureRepository(episodeCount: 12);
+    await _pumpDetail(tester, drama: fanren, repository: repository);
+    // 1920-wide window: the old 1200 cap left the detail centred
+    // with empty sides (Chen 2026-12-31).
+    final overview = tester.getRect(
+      find.byKey(const ValueKey('tv-detail-synopsis-scroll')),
+    );
+    expect(overview.left, lessThan(200));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('phone detail shows cast and chips above the episode grid', (
     tester,
   ) async {

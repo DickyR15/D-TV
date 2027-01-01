@@ -153,7 +153,7 @@ class _RecommendationsScreenState extends State<RecommendationsScreen> {
   );
 
   Widget _televisionGrid(BuildContext context, double width) {
-    final columns = width >= 620 ? 5 : width >= 420 ? 3 : 2;
+    final columns = posterColumnsForWidth(FormFactor.television, width);
     final tileWidth = ((width - 36 - (columns - 1) * 14) / columns).clamp(24.0, double.infinity).toDouble();
     return RemoteGrid(
       key: const ValueKey('tv-recommendations-grid'),
@@ -249,6 +249,7 @@ class _RecommendationsScreenState extends State<RecommendationsScreen> {
                             gridDelegate: dramaGridDelegate(
                               context,
                               constraints.maxWidth - 32,
+                              columnWidth: constraints.maxWidth,
                             ),
                             delegate: SliverChildBuilderDelegate((
                               context,

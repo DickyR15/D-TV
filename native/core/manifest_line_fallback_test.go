@@ -173,7 +173,7 @@ func TestXYKKPresetRegistration(t *testing.T) {
 	if !ok || preset.Kind != "manifest" || !preset.DefaultEnabled {
 		t.Fatalf("xykk preset incomplete: %+v", preset)
 	}
-	if len(preset.ApprovedDomains) != 1 || preset.ApprovedDomains[0] != "xykk.tv" {
+	if len(preset.ApprovedDomains) != 2 || preset.ApprovedDomains[0] != "gitube.tv" || preset.ApprovedDomains[1] != "xykk.tv" {
 		t.Fatalf("xykk approved domains = %v", preset.ApprovedDomains)
 	}
 	names := []string{}
@@ -183,10 +183,10 @@ func TestXYKKPresetRegistration(t *testing.T) {
 	if strings.Join(names, "/") != "動漫/電影/電視劇/綜藝/短劇" {
 		t.Fatalf("xykk categories = %v", names)
 	}
-	if !isManifestPresetSource(sourceXYKK) || manifestSourceName(sourceXYKK) != "小鴨看看" {
+	if !isManifestPresetSource(sourceXYKK) || manifestSourceName(sourceXYKK) != "劇兔" {
 		t.Fatal("xykk manifest identity incomplete")
 	}
-	if canonicalProviderSource("xykk.tv") != sourceXYKK {
+	if canonicalProviderSource("xykk.tv") != sourceXYKK || canonicalProviderSource("gitube.tv") != sourceXYKK {
 		t.Fatal("xykk canonical alias missing")
 	}
 	keys := manifestFilterKeys(sourceXYKK)
