@@ -7438,7 +7438,14 @@ bool verificationWeakCaptureHeld({
     // Only an activation-bound capture or a collected line's
     // own stream may play; if neither proves the feature,
     // resolution fails formally instead of playing a preview.
-    sourceId == 'getav' && !bound;
+    // xo joins (Chen 2027-01-01 Android TV log, two titles):
+    // the detail page's ambient preview (320x180, ~6s loop,
+    // unbound, cover-CDN host) captured and auto-played at
+    // once, while the bound feature stream arrived ~0.15s
+    // later and was ignored. Hold the unbound capture so the
+    // bound feature replaces it; Windows already received
+    // the bound stream first and is unaffected in practice.
+    (sourceId == 'getav' || sourceId == 'xo') && !bound;
 
 /// javrate's detail page carries its playlist address in the
 /// initial HTML, and the guard's DOM scan captures it before
@@ -21546,8 +21553,12 @@ class _HumanVerificationCatalogViewState
           // directly; everything else resolves through
           // activation / collected lines (Chen 2026-12-21:
           // playback was a very short non-work).
+          // xo detail-DOM streams are the same ambient preview
+          // the guard captures unbound (Chen 2027-01-01): only
+          // a slug-carrying m3u8 may open directly, everything
+          // else waits for the bound feature capture / lines.
           final weakDom =
-              widget.sourceId == 'getav' &&
+              (widget.sourceId == 'getav' || widget.sourceId == 'xo') &&
               !streams.any(
                 (u) =>
                     slug.isNotEmpty &&

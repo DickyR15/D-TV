@@ -5494,6 +5494,25 @@ void main() {
         ),
         isTrue,
       );
+      // xo unbound ambient preview held for the bound feature
+      // (Chen 2027-01-01 Android TV: ~6s 320x180 loop played,
+      // bound stream arrived ~0.15s later); bound xo plays.
+      expect(
+        verificationWeakCaptureHeld(
+          sourceId: 'xo',
+          bound: false,
+          lineCount: 0,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationWeakCaptureHeld(
+          sourceId: 'xo',
+          bound: true,
+          lineCount: 0,
+        ),
+        isFalse,
+      );
       // Jable capture flow unchanged.
       expect(
         verificationWeakCaptureHeld(
