@@ -179,6 +179,13 @@ func TestCoverProxyFallbackMissAVDouban(t *testing.T) {
 		if !strings.HasPrefix(last.address, "https://wsrv.nl/") {
 			t.Fatalf("%s last attempt = %q, want wsrv proxy", address, last.address)
 		}
+		// A 404 origin is exactly when the edge copy must run:
+		// busyVariant attempts are skipped after a permanent
+		// miss, which silently dropped this variant (Chen log
+		// 2027-01-01: 12 MissAV cover_failed HTTP 404).
+		if last.busyVariant {
+			t.Fatalf("%s wsrv attempt is busyVariant, 404 would skip it", address)
+		}
 	}
 	attempts := nativeCoverFallbackAttempts(sourceMissAV,
 		"https://img.example.invalid/a.jpg", "https://missav.live/")

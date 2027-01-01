@@ -478,13 +478,33 @@ func nativeCoverFallbackAttempts(source, address, referer string) []duoduoPoster
 	if host := coverAddressHost(address); host == "d.surrit.com" ||
 		strings.HasSuffix(host, ".doubanio.com") {
 		if proxyURL := duoduoPosterProxyURL(address); proxyURL != "" {
+			// Not busyVariant: a 404 from the origin is exactly
+			// when the edge copy must still run; the busy skip
+			// would drop it (Chen log 2027-01-01).
 			attempts = append(attempts, duoduoPosterAttempt{
 				address: proxyURL, referer: "https://wsrv.nl/",
-				rootRefererRetry: true, busyVariant: true,
+				rootRefererRetry: true,
 			})
 		}
 	}
 	return attempts
+}
+
+// dedupeDiagnosticLines collapses repeated lines in a joined
+// variant error ("站源未返回有效海報" once per variant, Chen log
+// 2027-01-01) so one cover_failed line stays one readable line.
+func dedupeDiagnosticLines(message string) string {
+	seen := map[string]bool{}
+	lines := []string{}
+	for _, line := range strings.Split(message, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || seen[line] {
+			continue
+		}
+		seen[line] = true
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func coverAddressHost(address string) string {
@@ -566,7 +586,14 @@ func nativeCoverAttemptsForDrama(
 	// The wsrv edge variant rides second in the race head: a
 	// different network position serving a resized JPEG, so a
 	// slow origin no longer gates the whole grid.
-	if source == sourceHuaduys {
+	// MissAV (d.surrit.com) and douban artwork ride the same
+	// second position: their wsrv variant used to live only in
+	// nativeCoverFallbackAttempts, which retry-matrix sources
+	// never reach (early return) and whose busyVariant flag a
+	// 404 skips — so it never ran (Chen log 2027-01-01: 12
+	// MissAV cover_failed HTTP 404, no wsrv attempt).
+	if host := coverAddressHost(address); source == sourceHuaduys ||
+		host == "d.surrit.com" || strings.HasSuffix(host, ".doubanio.com") {
 		if proxyURL := duoduoPosterProxyURL(address); proxyURL != "" {
 			add(proxyURL, "https://wsrv.nl/", "", "", true)
 		}
@@ -651,7 +678,11 @@ func (cache *nativeCoverCache) recordDuoduoPosterAttempt(
 		// verified image is a measured hedge loss, not a host failure.
 		result = "hedge_cancelled"
 	} else if err != nil {
-		level = "warn"
+		// One route of a raced pair failing is not a poster
+		// failure: the competing route usually lands the bytes
+		// (Chen log 2027-01-01: wsrv io_error, origin success
+		// 200ms later, shown red). Keep info; cover_failed
+		// warns once if every route fails.
 		result = nativeStreamError(err)
 		if result == "io_error" {
 			message := strings.ToLower(err.Error())
@@ -1393,7 +1424,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 		cache.downloader.recordDiagnostic(diagnosticEvent{
 			Level: "warn", Event: "cover_failed", Source: drama.Source,
 			DramaID: drama.ID, Host: host, HTTPStatus: status,
-			Message: err.Error(),
+			Message: dedupeDiagnosticLines(err.Error()),
 		})
 	}
 }

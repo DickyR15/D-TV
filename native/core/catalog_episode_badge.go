@@ -202,8 +202,14 @@ func catalogCountBudgetFor(source string) time.Duration {
 // the per-item limit, negative cache and host backoff still
 // bound the load. Other sources keep the shared pool size.
 func catalogCountWorkersFor(source string) int {
-	if canonicalProviderSource(source) == sourceIkanBot {
+	switch canonicalProviderSource(source) {
+	case sourceIkanBot:
 		return 6
+	case sourceNunuyy:
+		// 努努 detail backfill at 8-wide drew 429s and
+		// deadline-exceeded triples (Chen logs 2026-12-30 /
+		// 2027-01-01); 3-wide keeps the site answering.
+		return 3
 	}
 	return catalogCountWorkers
 }

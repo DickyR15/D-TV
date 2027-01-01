@@ -978,6 +978,27 @@ bool verificationCatalogPollCountsTowardEmpty({
   required int itemCount,
 }) => pageReady || challengeNow || itemCount >= 3;
 
+/// Bounded masked loading: a page whose readyState never
+/// reaches complete (ads/long-polling keep it interactive on
+/// Android TV) and whose tick-box detection missed must not
+/// sit on 正在載入目錄 forever — the not-counting branch above
+/// had no bound, so javrate/xo never revealed the checkbox
+/// for Chen to tick (2027-01-01 evening). After this many
+/// loading polls the page is revealed as-is with guidance;
+/// polling continues, readable works still enter at once,
+/// and a detected challenge latches as usual. Jable keeps a
+/// longer bound at its verified slower cadence.
+int verificationCatalogLoadingPollLimit(String sourceId) =>
+    sourceId == 'jable' ? 60 : 34;
+
+bool verificationCatalogStuckReveal({
+  required int loadingPolls,
+  required int limit,
+  required int itemCount,
+  required bool challengeNow,
+}) =>
+    !challengeNow && itemCount < 3 && loadingPolls >= limit;
+
 /// Mirror-seed rotation for sources with [HumanVerificationConfig]
 /// mirror hosts (huaduys). Chen #2985: www.huaduys.org answered
 /// ERR_SSL_PROTOCOL_ERROR on device; the WebView error page is
@@ -7238,7 +7259,9 @@ bool verificationGetavPosterWait({
     sourceId == 'getav' &&
     itemCount >= 3 &&
     withCover * 20 < itemCount * 19 &&
-    waits < 2;
+    // One bounded poll only: catalog first, posters fill in
+    // (Chen 2027-01-01 GetAV speed).
+    waits < 1;
 
 /// Identity of one extracted catalog page for stability
 /// judging: every work address plus how many carry a poster,
@@ -10846,6 +10869,14 @@ const _extractCardsJs = r"""
       let matched = 0;
       let cardSlugs = new Set();
       let text = '';
+      // Declared here, assigned in the GetAV block below: the
+      // posterDiag ladder after the block reads it, and a
+      // block-scoped const made every GetAV/huaduys extraction
+      // throw ReferenceError there — diag collapsed to
+      // {error: ReferenceError}, capFetchPending read 0, and
+      // Dart never waited for poster bytes (Chen log
+      // 2027-01-01: poster error=ReferenceError, covers full).
+      let stitched = false;
       if (/(^|\.)getav\.net$/i.test(location.hostname)) {
       try {
         const pushRe =
@@ -10864,7 +10895,7 @@ const _extractCardsJs = r"""
       // no localImg (null/absent) still names its covers under
       // sibling fields there, and falling back to raw innerHTML
       // re-escaped the stream the stitching had just restored.
-      const stitched = text.includes('localImg') ||
+      stitched = text.includes('localImg') ||
         /"(?:img|image|cover|poster|thumbnail|thumb)"/.test(text) ||
         text.includes('/videos/');
       // Address punctuation also rides unicode-escaped
@@ -11586,14 +11617,27 @@ const _extractCardsJs = r"""
   // away before it could be ticked (Android TV, Chen
   // 2027-01-01). Visibility+size keep hidden login/search
   // widgets from counting; readable works still win in Dart.
-  const challengeWidget = [
+  // Android TV WebView can report the widget iframe at a
+  // small/zero size until it settles, and some pages name the
+  // box only by its label text; the 50x20 gate missed those
+  // and the catalog sat masked on 正在載入目錄 with the
+  // tick-box never revealed (javrate/xo, Chen 2027-01-01
+  // evening, after the first widget fix). Readable works
+  // still win in Dart, so a wider net here only reveals a
+  // page that yielded no catalog anyway.
+  const challengeText = /驗證您是人類|確認您是人類|verify you are human|checking your browser/i
+    .test((document.body && document.body.innerText || '').slice(0, 4000));
+  const challengeWidget = challengeText || [
     ...document.querySelectorAll(
-      '.cf-turnstile, iframe[src*="challenges.cloudflare.com"], ' +
-      '#challenge-form iframe, [id*="turnstile"] iframe')
+      '.cf-turnstile, [class*="cf-turnstile"], [id*="cf-turnstile"], ' +
+      'iframe[src*="challenges.cloudflare.com"], ' +
+      'iframe[src*="turnstile"], #challenge-form iframe, ' +
+      '[id*="turnstile"] iframe, .cf-challenge, ' +
+      '#cf-challenge-running, #challenge-running')
   ].some(el => {
     const r = el.getBoundingClientRect();
     const style = getComputedStyle(el);
-    return r.width >= 50 && r.height >= 20 &&
+    return r.width >= 10 && r.height >= 10 &&
       style.display !== 'none' && style.visibility !== 'hidden';
   });
   return JSON.stringify({
@@ -15089,6 +15133,11 @@ class _HumanVerificationCatalogViewState
   // empty page (see verificationChallengeHold).
   bool _challengeLatched = false;
   int _challengeClearPolls = 0;
+  // Consecutive entry polls stuck masked (page never ready /
+  // extraction answering null): bounded, then the page is
+  // revealed for the user instead of loading forever.
+  int _catalogLoadingPolls = 0;
+  bool _catalogStuckRevealed = false;
   bool _catalogEntryBusy = false;
   bool _catalogEntryFailed = false;
   // onCatalogEntered fires at most once per view instance, even
@@ -18559,9 +18608,41 @@ class _HumanVerificationCatalogViewState
     }
   }
 
+  /// Reveal a catalog entry that stayed masked past its
+  /// bounded loading wait: the user sees the actual page
+  /// (tick-box included) instead of 正在載入目錄 forever.
+  /// Polling continues; works/challenge still take over.
+  void _revealStuckCatalog(String stage) {
+    if (_catalogStuckRevealed) return;
+    _catalogStuckRevealed = true;
+    DiaryService.add(
+      '[VerifyCatalog] source=${widget.sourceId} '
+      'stage=stuck-reveal reason=$stage '
+      'polls=$_catalogLoadingPolls',
+    );
+    setState(() {
+      _showWebView = true;
+      _status = '站方頁面載入較久：若下方出現驗證勾選框，請親自完成驗證，完成後會自動載入目錄';
+    });
+  }
+
   Future<void> _maybeEnterCatalogOnce() async {
     final data = await _extract(_extractCardsJs);
-    if (!mounted || data == null) return;
+    if (!mounted) return;
+    if (data == null) {
+      // Extraction never answering (JS wedged mid-navigation)
+      // is also bounded: reveal instead of masked forever.
+      _catalogLoadingPolls++;
+      if (verificationCatalogStuckReveal(
+        loadingPolls: _catalogLoadingPolls,
+        limit: verificationCatalogLoadingPollLimit(widget.sourceId),
+        itemCount: 0,
+        challengeNow: false,
+      )) {
+        _revealStuckCatalog('extract-null');
+      }
+      return;
+    }
     final pageUrl = '${data['url'] ?? ''}';
     if (pageUrl.isNotEmpty &&
         !verificationIsSourceUrl(widget.config, pageUrl) &&
@@ -18611,7 +18692,20 @@ class _HumanVerificationCatalogViewState
       challengeNow: challengeNow,
       itemCount: items.length,
     )) {
-      if (!_challengeLatched) {
+      _catalogLoadingPolls++;
+      if (verificationCatalogStuckReveal(
+        loadingPolls: _catalogLoadingPolls,
+        limit: verificationCatalogLoadingPollLimit(widget.sourceId),
+        itemCount: items.length,
+        challengeNow: challengeNow,
+      )) {
+        // Bounded: reveal the page (tick-box and all) rather
+        // than masking forever on a readyState that never
+        // completes (javrate/xo Android TV, Chen 2027-01-01).
+        _revealStuckCatalog('page-not-ready');
+        return;
+      }
+      if (!_challengeLatched && !_catalogStuckRevealed) {
         setState(() {
           _showWebView = false;
           _status = '正在載入目錄…';
@@ -18619,6 +18713,7 @@ class _HumanVerificationCatalogViewState
       }
       return;
     }
+    _catalogLoadingPolls = 0;
     if (challengeNow) {
       _challengeLatched = true;
       _challengeClearPolls = 0;
@@ -18838,6 +18933,8 @@ class _HumanVerificationCatalogViewState
     _catalogChallengeReloads = 0;
     _challengeLatched = false;
     _challengeClearPolls = 0;
+    _catalogLoadingPolls = 0;
+    _catalogStuckRevealed = false;
     unawaited(HumanVerificationStore.saveVerifiedAt(widget.sourceId));
     unawaited(_harvestVerificationSession());
     // GetAV: landing-page cards are not the selected category
@@ -19249,7 +19346,10 @@ class _HumanVerificationCatalogViewState
               sourceId: widget.sourceId,
               pending: verificationCapFetchPending(data),
               waits: getavCapFetchWaits,
-              maxWaits: 6,
+              // GetAV: show the catalog sooner, posters fill
+              // in behind it (Chen 2027-01-01: GetAV 載入目錄
+              // 再快一點）; huaduys keeps its longer byte wait.
+              maxWaits: widget.sourceId == 'getav' ? 2 : 6,
             )) {
           getavCapFetchWaits++;
           unawaited(_scrollCatalogForLazy());

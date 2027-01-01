@@ -228,6 +228,54 @@ class DiaryService {
     revision.value++;
   }
 
+  /// Log line color by severity, not substring luck: a warn
+  /// line whose event name contains "failed"/"error"
+  /// (cover_failed, catalog.manifest_error) painted red and
+  /// read as a hard failure (Chen 2027-01-01: 紅色錯誤Log有
+  /// 需要修復嗎). Level wins when present; keyword coloring
+  /// only applies to level-less diary lines, and expected
+  /// guard/ad rejections stay neutral.
+  static Color entryColor(String entry) {
+    final lower = entry.toLowerCase();
+    if (RegExp(r'"level"\s*:\s*"error"').hasMatch(lower)) {
+      return const Color(0xFFFF6B6B);
+    }
+    if (RegExp(r'"level"\s*:\s*"warn(?:ing)?"').hasMatch(lower)) {
+      return const Color(0xFFFCC419);
+    }
+    if (lower.contains('guard-block') ||
+        lower.contains('embed-rejected') ||
+        lower.contains('stream-rejected') ||
+        lower.contains('challenge-empty') ||
+        lower.contains('harvest-empty')) {
+      return Colors.white70;
+    }
+    if (lower.contains('err') ||
+        lower.contains('fail') ||
+        lower.contains('異常') ||
+        lower.contains('失敗') ||
+        lower.contains('exception')) {
+      return const Color(0xFFFF6B6B);
+    }
+    if (lower.contains('成功') ||
+        lower.contains('ok') ||
+        lower.contains('success')) {
+      return const Color(0xFF51CF66);
+    }
+    if (lower.contains('open') ||
+        lower.contains('initialize') ||
+        lower.contains('play') ||
+        lower.contains('url')) {
+      return const Color(0xFF74C0FC);
+    }
+    if (lower.contains('warn') ||
+        lower.contains('403') ||
+        lower.contains('404')) {
+      return const Color(0xFFFCC419);
+    }
+    return Colors.white70;
+  }
+
   /// Diagnostic filters are independent from personal watch history.
   static bool matchesFilter(String entry, String filter) {
     if (filter == 'all') return true;
@@ -715,28 +763,7 @@ class _PlaybackLogListState extends State<_PlaybackLogList> {
           itemCount: widget.entries.length,
           itemBuilder: (context, index) {
             final item = widget.entries[widget.entries.length - 1 - index];
-            Color textColor = Colors.white70;
-            final lower = item.toLowerCase();
-            if (lower.contains('err') ||
-                lower.contains('fail') ||
-                lower.contains('異常') ||
-                lower.contains('失敗') ||
-                lower.contains('exception')) {
-              textColor = const Color(0xFFFF6B6B);
-            } else if (lower.contains('成功') ||
-                lower.contains('ok') ||
-                lower.contains('success')) {
-              textColor = const Color(0xFF51CF66);
-            } else if (lower.contains('open') ||
-                lower.contains('initialize') ||
-                lower.contains('play') ||
-                lower.contains('url')) {
-              textColor = const Color(0xFF74C0FC);
-            } else if (lower.contains('warn') ||
-                lower.contains('403') ||
-                lower.contains('404')) {
-              textColor = const Color(0xFFFCC419);
-            }
+            final textColor = DiaryService.entryColor(item);
             return Padding(
               padding: const EdgeInsets.symmetric(vertical: 2.0),
               child: SelectableText(

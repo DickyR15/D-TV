@@ -232,13 +232,13 @@ void main() {
   });
 
   group('getav wait bounds (speed)', () {
-    test('poster wait ends after 2 polls', () {
+    test('poster wait ends after 1 poll (catalog first)', () {
       expect(
         verificationGetavPosterWait(
           sourceId: 'getav',
           itemCount: 12,
           withCover: 2,
-          waits: 1,
+          waits: 0,
         ),
         isTrue,
       );
@@ -247,7 +247,7 @@ void main() {
           sourceId: 'getav',
           itemCount: 12,
           withCover: 2,
-          waits: 2,
+          waits: 1,
         ),
         isFalse,
       );
@@ -568,6 +568,56 @@ void main() {
       ),
       isFalse,
     );
+  });
+
+  test('stuck masked catalog reveals boundedly, never loads forever', () {
+    // javrate/xo Android TV (Chen 2027-01-01 evening): page
+    // never ready + tick-box undetected sat masked on
+    // 正在載入目錄 with no bound. Reveal at the limit; works
+    // or a detected challenge still take their normal paths.
+    final limit = verificationCatalogLoadingPollLimit('xo');
+    expect(limit, 34);
+    expect(verificationCatalogLoadingPollLimit('jable'), 60);
+    expect(
+      verificationCatalogStuckReveal(
+        loadingPolls: limit - 1,
+        limit: limit,
+        itemCount: 0,
+        challengeNow: false,
+      ),
+      isFalse,
+    );
+    expect(
+      verificationCatalogStuckReveal(
+        loadingPolls: limit,
+        limit: limit,
+        itemCount: 0,
+        challengeNow: false,
+      ),
+      isTrue,
+    );
+    expect(
+      verificationCatalogStuckReveal(
+        loadingPolls: limit + 10,
+        limit: limit,
+        itemCount: 12,
+        challengeNow: false,
+      ),
+      isFalse,
+    );
+    expect(
+      verificationCatalogStuckReveal(
+        loadingPolls: limit + 10,
+        limit: limit,
+        itemCount: 0,
+        challengeNow: true,
+      ),
+      isFalse,
+    );
+    // Widened tick-box detection shapes ride the script.
+    expect(verificationExtractCardsScript, contains('驗證您是人類'));
+    expect(verificationExtractCardsScript, contains('cf-turnstile'));
+    expect(verificationExtractCardsScript, contains('challengeText'));
   });
 
   test('huaduys detail hijack reloads bounded with mirror advance', () {
