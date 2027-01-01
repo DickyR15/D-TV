@@ -2671,6 +2671,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setDialogState) => television
             ? TelevisionActionDialog(
+                compact: true,
                 title: '關於 D TV',
                 icon: Icons.info_outline_rounded,
                 message: '目前版本：${AppLayout.versionOf(context)}\n作者：$appAuthor',

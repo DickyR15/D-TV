@@ -136,6 +136,14 @@ class _TmdbCastRowState extends State<TmdbCastRow> {
   /// (Chen 2027-01-01: 主演陣容 Android TV 遙控器也要左右選).
   final _focusNodes = <FocusNode>[];
 
+  /// Last actor that held focus, tracked through onFocus. The
+  /// key handler falls back to it when the primary-focus lookup
+  /// misses (cast data replaced under the remote, focus node
+  /// momentarily detached), so a left press can never fall
+  /// through to geometric traversal and jump out of the row
+  /// before the first actor (Chen 2027-01-01 Android TV).
+  int? _focusedIndex;
+
   void _ensureFocusNodes(int count) {
     while (_focusNodes.length < count) {
       _focusNodes.add(FocusNode(debugLabel: 'tmdb-cast-${_focusNodes.length}'));
@@ -152,6 +160,21 @@ class _TmdbCastRowState extends State<TmdbCastRow> {
   void didUpdateWidget(TmdbCastRow oldWidget) {
     super.didUpdateWidget(oldWidget);
     _ensureFocusNodes(widget.cast.length);
+    // Cast replaced by a shorter list while the remote sits past
+    // its end: pull focus back to the new last actor instead of
+    // leaving it on a slot that no longer exists, where the next
+    // left press would escape the row.
+    final focused = _focusNodes.indexWhere((n) => n.hasPrimaryFocus);
+    if (focused >= widget.cast.length && widget.cast.isNotEmpty) {
+      _focusedIndex = widget.cast.length - 1;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.cast.isNotEmpty) {
+          _focusNodes[widget.cast.length - 1].requestFocus();
+        }
+      });
+    } else if (_focusedIndex != null && _focusedIndex! >= widget.cast.length) {
+      _focusedIndex = widget.cast.isEmpty ? null : widget.cast.length - 1;
+    }
   }
 
   @override
@@ -181,11 +204,15 @@ class _TmdbCastRowState extends State<TmdbCastRow> {
         key != LogicalKeyboardKey.arrowRight) {
       return KeyEventResult.ignored;
     }
-    final current = _focusNodes.indexWhere(
+    var current = _focusNodes.indexWhere(
       (candidate) => candidate.hasPrimaryFocus,
     );
     if (current < 0 || current >= widget.cast.length) {
-      return KeyEventResult.ignored;
+      final tracked = _focusedIndex;
+      if (tracked == null || widget.cast.isEmpty) {
+        return KeyEventResult.ignored;
+      }
+      current = tracked.clamp(0, widget.cast.length - 1).toInt();
     }
     if (key == LogicalKeyboardKey.arrowLeft) {
       if (current == 0) {
@@ -193,12 +220,14 @@ class _TmdbCastRowState extends State<TmdbCastRow> {
         widget.onExitLeft!();
         return KeyEventResult.handled;
       }
+      _focusedIndex = current - 1;
       _focusNodes[current - 1].requestFocus();
       return KeyEventResult.handled;
     }
     if (current >= widget.cast.length - 1) {
       return KeyEventResult.handled;
     }
+    _focusedIndex = current + 1;
     _focusNodes[current + 1].requestFocus();
     return KeyEventResult.handled;
   }
@@ -264,6 +293,7 @@ class _TmdbCastRowState extends State<TmdbCastRow> {
                           member: cast[index],
                           focusNode: _focusNodes[index],
                           onActorTap: onActorTap,
+                          onFocus: () => _focusedIndex = index,
                         ),
                       ],
                     ],
@@ -288,11 +318,17 @@ class _TmdbCastRowState extends State<TmdbCastRow> {
 }
 
 class _CastItem extends StatelessWidget {
-  const _CastItem({required this.member, this.focusNode, this.onActorTap});
+  const _CastItem({
+    required this.member,
+    this.focusNode,
+    this.onActorTap,
+    this.onFocus,
+  });
 
   final TmdbCastMember member;
   final FocusNode? focusNode;
   final ValueChanged<String>? onActorTap;
+  final VoidCallback? onFocus;
 
   @override
   Widget build(BuildContext context) {
@@ -302,6 +338,14 @@ class _CastItem extends StatelessWidget {
     return RemoteTarget(
       key: ValueKey('tmdb-cast-${member.name}'),
       focusNode: focusNode,
+      onFocus: onFocus,
+      // Centre the focused actor in the row viewport. The
+      // default keepVisibleAtEnd only keeps the actor's right
+      // edge visible, so walking left the focused actor slid
+      // off the left edge and the first actor was never seen
+      // before focus exited the row (Chen 2027-01-01).
+      scrollAlignment: 0.5,
+      scrollAlignmentPolicy: ScrollPositionAlignmentPolicy.explicit,
       label: character.isEmpty ? name : '$name，飾 $character',
       radius: 16,
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
