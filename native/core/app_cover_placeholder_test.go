@@ -211,4 +211,16 @@ func TestChaoliuLogoPosterShape(t *testing.T) {
 	if nativeChaoliuLogoPoster(darkArtwork) {
 		t.Fatal("dark colourful poster misdetected as chaoliu logo")
 	}
+	// og:image-sized copy of the same logo (past the old
+	// 800px cap) must still be caught.
+	largeLogo := encodePlaceholderTestJPEG(t, 1200, 630, func(x, y int) color.Color {
+		dx, dy := x-600, y-315
+		if dx*dx+dy*dy > 160*160 && dx*dx+dy*dy < 220*220 {
+			return color.RGBA{240, 240, 240, 255}
+		}
+		return color.RGBA{10, 10, 10, 255}
+	})
+	if !nativeChaoliuLogoPoster(largeLogo) {
+		t.Fatal("large chaoliu black-ring logo not detected")
+	}
 }

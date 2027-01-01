@@ -227,3 +227,47 @@ func TestChaoliuSiteLogoIsNotPoster(t *testing.T) {
 		t.Fatal("chaoliu site logo must not bind as poster")
 	}
 }
+
+// Chen 2027-01-01: detail 300MIUM-390 (and many works) showed
+// the black-ring site logo as the poster. The logo rides in
+// og:image and lazy-load img attributes ahead of the real
+// imgstream poster; candidates must drop it everywhere and
+// rank the media-domain poster first.
+func TestChaoliuDetailCoverSkipsLogoAndAgeArtwork(t *testing.T) {
+	body := `<html><head>
+<meta property="og:image" content="https://mjv011.com/images/1v.jpg">
+<script type="application/ld+json">{"image":"https://mjv011.com/images/Eighteen_declaration_2023.png"}</script>
+</head><body>
+<img src="/images/1v.jpg">
+<img data-src="/images/1v.jpg" src="https://imgstream2.com/poster/300mium-390.jpg">
+<img src="https://mjv011.com/images/banner.jpg">
+</body></html>`
+	got := chaoliuDetailCoverCandidates(body, "https://mjv011.com/zh/amateurjav_content/319134/300MIUM-390.html")
+	if len(got) == 0 || got[0] != "https://imgstream2.com/poster/300mium-390.jpg" {
+		t.Fatalf("detail cover candidates = %v, want imgstream poster first", got)
+	}
+	for _, address := range got {
+		if providerCoverLooksLikePlaceholder(address) {
+			t.Fatalf("placeholder bound as detail candidate: %v", got)
+		}
+	}
+}
+
+func TestChaoliuCatalogCardSkipsLazyLogo(t *testing.T) {
+	body := `<html><body><div class="post-item">
+<a href="/zh/amateurjav_content/319134/300MIUM-390.html"><h3>Example</h3>
+<img data-original="/images/1v.jpg" data-src="/images/Eighteen_declaration_2023.png" src="https://imgstream2.com/poster/300mium-390.jpg">
+</a></div></body></html>`
+	items := parseChaoliuList(body, "https://mjv011.com/zh/amateurjav_list/all/1.html")
+	if len(items) != 1 {
+		t.Fatalf("parsed %d items, want 1", len(items))
+	}
+	if items[0].Cover != "https://imgstream2.com/poster/300mium-390.jpg" {
+		t.Fatalf("catalog cover = %q, want imgstream poster", items[0].Cover)
+	}
+	for _, candidate := range items[0].CoverCandidates {
+		if providerCoverLooksLikePlaceholder(candidate) {
+			t.Fatalf("placeholder bound as catalog candidate: %v", items[0].CoverCandidates)
+		}
+	}
+}

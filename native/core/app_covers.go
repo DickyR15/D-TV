@@ -1673,22 +1673,31 @@ func nativeSitePlaceholderPoster(data []byte) bool {
 // pixels. Real artwork — even a dark cover — carries colour
 // or mid-tones well past that bound.
 func nativeChaoliuLogoPoster(data []byte) bool {
-	if len(data) == 0 || len(data) > 131072 {
+	// Bounds cover og:image-sized copies of the logo too
+	// (1200x630-class, well past the old 800px/128KiB caps —
+	// Chen 2027-01-01 detail page still showed the ring).
+	// Sampling step grows with the image so the decode/scan
+	// cost stays bounded on real large posters.
+	if len(data) == 0 || len(data) > 4194304 {
 		return false
 	}
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || config.Width < 64 || config.Height < 64 ||
-		config.Width > 800 || config.Height > 800 {
+		config.Width > 3000 || config.Height > 3000 {
 		return false
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return false
 	}
+	step := 2
+	if config.Width > 800 || config.Height > 800 {
+		step = 6
+	}
 	bounds := img.Bounds()
 	total, nearBlack, nearWhite, other := 0, 0, 0, 0
-	for y := bounds.Min.Y; y < bounds.Max.Y; y += 2 {
-		for x := bounds.Min.X; x < bounds.Max.X; x += 2 {
+	for y := bounds.Min.Y; y < bounds.Max.Y; y += step {
+		for x := bounds.Min.X; x < bounds.Max.X; x += step {
 			r, g, b, _ := img.At(x, y).RGBA()
 			r, g, b = r>>8, g>>8, b>>8
 			total++
@@ -1776,8 +1785,12 @@ func nativeCoverCacheImageValid(source, cacheClass, path string) bool {
 		return false
 	}
 	duoduoProvider := source == sourceDuoduo && cacheClass == "provider"
+	// chaoliu is excluded from the large-file shortcut: its
+	// cached logo can exceed 128KiB at og:image size and was
+	// served for the whole TTL without ever being checked.
 	if !duoduoProvider && !nativeCoverRetrySource(source) &&
-		source != sourceNunuyy && info.Size() > 131072 {
+		source != sourceNunuyy && source != sourceChaoliu &&
+		info.Size() > 131072 {
 		return true
 	}
 	data, err := os.ReadFile(path)

@@ -23,6 +23,9 @@ func providerCoverLooksLikePlaceholder(raw string) bool {
 		"placeholder", "loading", "no-image", "no_image", "noimage",
 		"default-cover", "default_cover", "no-cover", "no_cover",
 		"nocover", "transparent", "spacer",
+		// chaoliu age-gate artwork (/images/Eighteen_declaration_2023.png)
+		// is served on detail routes and must never bind as a poster.
+		"eighteen_declaration", "age-declaration", "age_declaration",
 	} {
 		if strings.Contains(value, marker) {
 			return true

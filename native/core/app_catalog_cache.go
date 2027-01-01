@@ -35,7 +35,12 @@ const nativeCatalogTTL = 15 * time.Minute
 // files bound to the site logo by older builds survived the
 // upgrade in the persisted catalog/cover caches; purge the
 // audited sources once more so every card rebinds fresh.
-const nativeCatalogCacheEpoch = 3
+// Epoch 4 (Chen 2027-01-01 chaoliu detail 300MIUM-390 and
+// many works still showing the ring): detail/catalog
+// candidates could still bind the logo before the candidate
+// filter and large-image pixel check; purge once more so no
+// pre-filter binding survives.
+const nativeCatalogCacheEpoch = 4
 
 // nativePosterBoundSource: adult restricted sources plus
 // gimyai, whose poster spliced across works in cache merges

@@ -245,7 +245,15 @@ func chaoliuImageCandidates(fragment, pageURL string) []string {
 	add := func(raw string) {
 		address := resolveProviderURL(pageURL, html.UnescapeString(strings.TrimSpace(raw)))
 		parsed, err := url.Parse(address)
-		if err == nil && parsed.User == nil && validNativeCoverURL(parsed) {
+		// The site logo / age-declaration artwork rides in the
+		// same img tags as the real poster (lazy-load src is
+		// /images/1v.jpg on many cards — Chen 2027-01-01,
+		// 300MIUM-390 detail and many catalog cards showed the
+		// black ring). It must never bind as a candidate, or
+		// first-candidate selection picks it over the real
+		// imgstream poster in the next attribute.
+		if err == nil && parsed.User == nil && validNativeCoverURL(parsed) &&
+			!providerCoverLooksLikePlaceholder(address) {
 			addresses = append(addresses, address)
 		}
 	}
@@ -286,7 +294,38 @@ func chaoliuDetailCoverCandidates(body, pageURL string) []string {
 		}
 	}
 	addresses = append(addresses, chaoliuImageCandidates(body, pageURL)...)
-	return nativeUniqueCoverAddresses(addresses...)
+	// Drop placeholder/logo artwork from every source above
+	// (JSON-LD and og:image included — the detail og:image is
+	// the site logo on many works), then put media-domain
+	// addresses first: the whole-page img scan also sees the
+	// header logo and related-work artwork, and a site-host
+	// static image must never outrank the work's own
+	// imgstream poster. Order within each group is preserved,
+	// so JSON-LD/og media addresses still lead page images.
+	media, other := []string{}, []string{}
+	for _, address := range nativeUniqueCoverAddresses(addresses...) {
+		if providerCoverLooksLikePlaceholder(address) {
+			continue
+		}
+		parsed, err := url.Parse(address)
+		if err != nil || !validNativeCoverURL(parsed) {
+			continue
+		}
+		host := strings.ToLower(parsed.Hostname())
+		isMedia := false
+		for _, domain := range chaoliuMediaDomains {
+			if host == domain || strings.HasSuffix(host, "."+domain) {
+				isMedia = true
+				break
+			}
+		}
+		if isMedia {
+			media = append(media, address)
+		} else {
+			other = append(other, address)
+		}
+	}
+	return append(media, other...)
 }
 
 func parseChaoliuList(body, pageURL string) []Drama {

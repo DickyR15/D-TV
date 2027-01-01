@@ -1361,7 +1361,12 @@ func extractDescription(rawHTML string) string {
 
 func extractAttr(block string, names ...string) string {
 	for _, name := range names {
-		re := regexp.MustCompile(`(?is)\b` + regexp.QuoteMeta(name) + `\s*=\s*["']([^"']+)["']`)
+		// Require whitespace (or tag open) before the name:
+		// \b also matches inside data-src/data-href, so asking
+		// for "src" returned the lazy-load placeholder value
+		// and the real poster src was never read (chaoliu
+		// black-ring logo, Chen 2027-01-01).
+		re := regexp.MustCompile(`(?is)(?:^|[\s<])` + regexp.QuoteMeta(name) + `\s*=\s*["']([^"']+)["']`)
 		if m := re.FindStringSubmatch(block); len(m) > 1 {
 			return strings.TrimSpace(html.UnescapeString(m[1]))
 		}
