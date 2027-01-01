@@ -14627,8 +14627,52 @@ class _JavrateHlsProxy {
   String _token = '';
   int _port = 0;
   bool _closed = false;
+  bool _restarting = false;
   Timer? _watchdog;
   int _requests = 0;
+
+  /// Active loopback reachability probe for the watchdog:
+  /// a bare TCP connect that the server answers by
+  /// accepting (the request handler never runs for a
+  /// connect-then-close). Failure means mpv would get
+  /// "Could not connect" too, so rebind in place.
+  Future<void> _probeAlive() async {
+    if (_closed || _restarting || _port == 0) return;
+    Socket? socket;
+    try {
+      socket = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        _port,
+        timeout: const Duration(milliseconds: 500),
+      );
+      socket.destroy();
+      return;
+    } catch (_) {
+      socket?.destroy();
+    }
+    if (_closed || _restarting) return;
+    _restarting = true;
+    DiaryService.add(
+      '[VerifyResolve] javrate-chain stage=segment-proxy '
+      'result=unreachable-restarting requests=$_requests',
+    );
+    final stale = _server;
+    _server = null;
+    try {
+      await stale?.close(force: true);
+    } catch (_) {}
+    try {
+      await _bind(_port);
+    } catch (error) {
+      DiaryService.add(
+        '[VerifyResolve] javrate-chain stage=segment-proxy '
+        'result=rebind-failed error=${error.runtimeType} '
+        'requests=$_requests',
+      );
+    } finally {
+      _restarting = false;
+    }
+  }
 
   /// Fallback jar when no renewal session exists: still
   /// per-host, seeded only for the playlist host — the old
@@ -14656,16 +14700,32 @@ class _JavrateHlsProxy {
       await _bind(0);
       // mpv played ~1s then could not connect (Chen log
       // 2026-12-31): the loopback server died mid-playback
-      // with no log line. Watchdog rebinds the same port and
-      // token so mpv's addresses keep working, and every
-      // death/restart is logged.
+      // with no log line. The first watchdog only reacted
+      // when the server stream reported error/done, but
+      // Chen log 2027-01-01 shows it dying silently again
+      // (~4s in, video params already up, no server-error /
+      // server-done / restarting line): the server object
+      // stayed non-null while nothing accepted connections.
+      // Probe the loopback port actively every second; an
+      // unreachable port force-closes the stale server and
+      // rebinds the same port and token so mpv's addresses
+      // keep working. Every death/restart is logged.
       _watchdog = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (_closed || _server != null) return;
-        DiaryService.add(
-          '[VerifyResolve] javrate-chain stage=segment-proxy '
-          'result=restarting requests=$_requests',
-        );
-        unawaited(_bind(_port).catchError((_) {}));
+        if (_closed || _restarting) return;
+        if (_server == null) {
+          DiaryService.add(
+            '[VerifyResolve] javrate-chain stage=segment-proxy '
+            'result=restarting requests=$_requests',
+          );
+          _restarting = true;
+          unawaited(
+            _bind(_port).catchError((_) {}).whenComplete(() {
+              _restarting = false;
+            }),
+          );
+          return;
+        }
+        unawaited(_probeAlive());
       });
       return _proxyUrlFor(playlistUrl);
     } catch (_) {
@@ -14727,6 +14787,12 @@ class _JavrateHlsProxy {
   }
 
   Future<void> close() async {
+    if (!_closed && _requests > 0) {
+      DiaryService.add(
+        '[VerifyResolve] javrate-chain stage=segment-proxy '
+        'result=closed requests=$_requests',
+      );
+    }
     _closed = true;
     _watchdog?.cancel();
     _watchdog = null;
@@ -14888,7 +14954,15 @@ class _JavrateHlsProxy {
           client.close(force: true);
         }
       }
-    } catch (_) {
+    } catch (error) {
+      // Never silent: a handler failure class in the log is
+      // what separates an upstream refusal from a dying
+      // loopback server (Chen logs 2026-12-31/2027-01-01).
+      DiaryService.add(
+        '[VerifyResolve] javrate-chain stage=segment-proxy '
+        'result=handler-error error=${error.runtimeType} '
+        'requests=$_requests',
+      );
       try {
         request.response.statusCode = HttpStatus.badGateway;
         await request.response.close();
@@ -16489,7 +16563,12 @@ class _HumanVerificationCatalogViewState
                 : const {},
             sourceHost: verificationSourceHost(widget.config),
           );
-    final deltaMs = capturedAtMs - _playStartedAtMs;
+    // Idle rejections before any play starts have no start
+    // stamp; log -1 instead of the epoch-sized delta that
+    // polluted Chen's 2027-01-01 log.
+    final deltaMs = _playStartedAtMs == 0
+        ? -1
+        : capturedAtMs - _playStartedAtMs;
     final navDeltaMs = _detailNavCompletedAtMs == 0
         ? -1
         : capturedAtMs - _detailNavCompletedAtMs;
