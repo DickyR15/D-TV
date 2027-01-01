@@ -2847,6 +2847,73 @@ Drama verificationCardDrama(
 /// （共30集 denominator, folded episodes) never downgrades the
 /// badge, and a single adopted episode never overwrites a
 /// runtime/remark badge.
+/// 劇兔 background episode-count proof (Chen 2027-01-01: some
+/// cards only updated their external badge after entering
+/// detail — site labels like 已完結/全集 state no number).
+/// Same-origin fetch inside the verified WebView (native fetch
+/// hits the verification wall), counting only /watch/ anchors
+/// bound to each work id, grouped by line: the fullest line's
+/// distinct episode positions are the count, so lines never
+/// multiply it and a film's version lines prove 1. Result
+/// stashes on window.__dtvXykkCountsResult for Dart to poll.
+String verificationXykkCountsFetchScript(List<String> ids) {
+  final encoded = jsonEncode(ids);
+  return '''
+(() => {
+  window.__dtvXykkCountsResult = null;
+  const ids = $encoded;
+  const counts = {};
+  let next = 0;
+  const worker = async () => {
+    while (next < ids.length) {
+      const id = ids[next++];
+      try {
+        const r = await fetch('/title/' + id + '.html', {
+          credentials: 'include', redirect: 'follow',
+          referrer: location.href,
+        });
+        const text = (await r.text()).slice(0, 2000000);
+        if (text.includes('Just a moment') ||
+            text.includes('challenge-form')) continue;
+        const lines = {};
+        const re = new RegExp('/watch/' + id + '-(\\\\d+)-(\\\\d+)\\\\.html', 'g');
+        let m;
+        while ((m = re.exec(text)) !== null) {
+          (lines[m[1]] = lines[m[1]] || new Set()).add(m[2]);
+        }
+        let best = 0;
+        for (const sid in lines) best = Math.max(best, lines[sid].size);
+        if (best > 0) counts[id] = best;
+      } catch (e) {}
+    }
+  };
+  Promise.all([worker(), worker(), worker(), worker()]).then(() => {
+    window.__dtvXykkCountsResult = JSON.stringify(counts);
+  });
+  return 'started';
+})()
+''';
+}
+
+/// Proven counts from the stash above; anything malformed or
+/// non-positive is dropped, never fabricated.
+Map<String, int> verificationXykkCountsFromResult(Object? raw) {
+  final counts = <String, int>{};
+  try {
+    final decoded = jsonDecode('${raw ?? ''}');
+    if (decoded is Map) {
+      decoded.forEach((key, value) {
+        final id = '$key';
+        final count = value is num ? value.toInt() : 0;
+        if (RegExp(r'^\d{1,12}$').hasMatch(id) && count > 0) {
+          counts[id] = count;
+        }
+      });
+    }
+  } catch (_) {}
+  return counts;
+}
+
 VerificationCard verificationCardWithEpisodeBadge(
   VerificationCard card,
   int adoptedEpisodes,
@@ -6021,7 +6088,7 @@ List<(String, List<HumanVerificationCategory>)> verificationGitubeFilterGroups(
     '港劇': '21',
     '海外劇': '31',
     '紀錄片': '22',
-    'AI短劇': '38',
+    'AI短劇': '32',
   };
   final context = typeIds.containsKey(category) ? category : '電視劇';
   String filter({
@@ -15106,6 +15173,101 @@ class _HumanVerificationCatalogViewState
   // failed/unknown count is not refetched on every repaint
   // (the Go negative cache bounds it across views).
   final Set<String> _ppnixCountRequested = {};
+  final Set<String> _xykkCountRequested = {};
+
+  void _scheduleEpisodeCounts() {
+    _schedulePpnixEpisodeCounts();
+    _scheduleXykkEpisodeCounts();
+  }
+
+  /// 劇兔 first-paint badges: labels like 已完結/全集 state no
+  /// number, so those cards only healed after a detail visit
+  /// (Chen 2027-01-01). Prove unknown counts in the background
+  /// inside the verified WebView and publish each proven count
+  /// so the badge repaints in place; bounded per schedule,
+  /// already-proven cards never re-asked, failure leaves the
+  /// badge unknown (requested marks clear so a later category
+  /// switch can retry once the session is ready).
+  void _scheduleXykkEpisodeCounts() {
+    if (widget.sourceId != 'xykk' ||
+        !_verified ||
+        (_controller == null && _winController == null)) {
+      return;
+    }
+    final updates = widget.repository.catalogUpdates;
+    final pending = <String, VerificationCard>{};
+    for (final card in _cards) {
+      if (pending.length >= 24) break;
+      final drama = verificationCardDrama(widget.config, card);
+      if (drama.episodes > 0 ||
+          !RegExp(r'^\d{1,12}$').hasMatch(drama.sourceId) ||
+          _xykkCountRequested.contains(drama.sourceId) ||
+          pending.containsKey(drama.sourceId)) {
+        continue;
+      }
+      if (!identical(
+        verificationCardWithProvenEpisodeCount(widget.config, card, updates),
+        card,
+      )) {
+        continue;
+      }
+      pending[drama.sourceId] = card;
+    }
+    if (pending.isEmpty) return;
+    _xykkCountRequested.addAll(pending.keys);
+    unawaited(() async {
+      Map<String, int> counts = {};
+      try {
+        await _runJs(
+          verificationXykkCountsFetchScript(pending.keys.toList()),
+          timeout: const Duration(seconds: 5),
+        );
+        for (var poll = 0; poll < 60; poll++) {
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          if (!mounted) return;
+          final raw = await _runJs(
+            'window.__dtvXykkCountsResult',
+            timeout: const Duration(seconds: 5),
+          );
+          if (raw != null && '$raw'.isNotEmpty && '$raw' != 'null') {
+            counts = verificationXykkCountsFromResult(
+              '$raw'.startsWith('"') ? jsonDecode('$raw') : raw,
+            );
+            break;
+          }
+        }
+      } catch (_) {
+        _xykkCountRequested.removeAll(pending.keys);
+        return;
+      }
+      if (counts.isEmpty) {
+        _xykkCountRequested.removeAll(pending.keys);
+        return;
+      }
+      var proven = 0;
+      for (final entry in counts.entries) {
+        final card = pending[entry.key];
+        if (card == null) continue;
+        proven++;
+        final drama = verificationCardDrama(widget.config, card);
+        updates.publish(
+          Drama(
+            id: drama.id,
+            source: 'xykk',
+            sourceId: drama.sourceId,
+            title: drama.title,
+            cover: drama.cover,
+            episodes: entry.value,
+            badge: '共${entry.value}集',
+          ),
+        );
+      }
+      DiaryService.add(
+        '[VerifyCatalog] source=xykk episode-counts '
+        'requested=${pending.length} proven=$proven',
+      );
+    }());
+  }
 
   /// ppnix first-paint episode badges: single-source ppnix
   /// browses the WebView catalog, which never runs the native
@@ -15277,7 +15439,9 @@ class _HumanVerificationCatalogViewState
       _status = '目前版本不包含此站源';
       return;
     }
-    if (widget.sourceId == 'ppnix' || widget.sourceId == '5lxtv') {
+    if (widget.sourceId == 'ppnix' ||
+        widget.sourceId == '5lxtv' ||
+        widget.sourceId == 'xykk') {
       widget.repository.catalogUpdates.addListener(_provenCountChanged);
     }
     HardwareKeyboard.instance.addHandler(_mouseModeHardwareKey);
@@ -15336,7 +15500,7 @@ class _HumanVerificationCatalogViewState
       _cards = widget.debugInitialCards!;
       _status = '';
       _hasMore = false;
-      _schedulePpnixEpisodeCounts();
+      _scheduleEpisodeCounts();
       return;
     }
     // Windows WebView2 shows a plain grey surface while the first page
@@ -15530,7 +15694,9 @@ class _HumanVerificationCatalogViewState
     _capturedStreamBound = false;
 
     _capturedEmbedLines.clear();
-    if (widget.sourceId == 'ppnix' || widget.sourceId == '5lxtv') {
+    if (widget.sourceId == 'ppnix' ||
+        widget.sourceId == '5lxtv' ||
+        widget.sourceId == 'xykk') {
       widget.repository.catalogUpdates.removeListener(_provenCountChanged);
     }
     _loadTimer?.cancel();
@@ -17105,7 +17271,7 @@ class _HumanVerificationCatalogViewState
       // resolving to the first chip （全部） while AI短劇 works
       // are showing (Chen 2027-01-01).
       const typeNames = {
-        '2': '電視劇', '34': '短劇', '38': 'AI短劇', '1': '電影',
+        '2': '電視劇', '34': '短劇', '32': 'AI短劇', '1': '電影',
         '4': '動漫', '29': '綜藝', '13': '陸劇', '20': '韓劇',
         '16': '美劇', '15': '日劇', '14': '台劇', '21': '港劇',
         '31': '海外劇', '22': '紀錄片',
@@ -18435,7 +18601,7 @@ class _HumanVerificationCatalogViewState
       _status = '';
     });
     _logCatalog(1, items.length, _catalogNextUrl);
-    _schedulePpnixEpisodeCounts();
+    _scheduleEpisodeCounts();
     _notifyCatalogEntered();
     unawaited(_fetchSiteCategoriesOnce());
     unawaited(_fetchPpnixFiltersOnce());
@@ -18822,7 +18988,7 @@ class _HumanVerificationCatalogViewState
             _loadMoreInfo = huaduysPartial ? '共${items.length}部（這一頁尚未讀完整）' : '';
           });
           _logCatalog(page, items.length, _catalogNextUrl);
-          _schedulePpnixEpisodeCounts();
+          _scheduleEpisodeCounts();
           _notifyCatalogEntered();
           unawaited(_fetchSiteCategoriesOnce());
           unawaited(_fetchPpnixFiltersOnce());
@@ -19291,7 +19457,7 @@ class _HumanVerificationCatalogViewState
               : '新增$added部，共${_cards.length}部';
         });
         _logCatalog(page, added, _catalogNextUrl);
-        _schedulePpnixEpisodeCounts();
+        _scheduleEpisodeCounts();
         unawaited(_fetchSiteCategoriesOnce());
         return 'added';
       }

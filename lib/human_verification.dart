@@ -305,7 +305,10 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
       HumanVerificationCategory('短劇', 'https://gitube.tv/browse/34.html'),
       // AI短劇 is a main category beside 短劇 (Chen 2026-12-30),
       // not only a 短劇 filter option.
-      HumanVerificationCategory('AI短劇', 'https://gitube.tv/browse/38.html'),
+      // gitube type id is 32 (Chen 2027-01-01 supplied
+      // /browse/32.html; 38 is gimyai's AI短劇 id and read
+      // no works here).
+      HumanVerificationCategory('AI短劇', 'https://gitube.tv/browse/32.html'),
       HumanVerificationCategory('電影', 'https://gitube.tv/browse/1.html'),
       HumanVerificationCategory('動漫', 'https://gitube.tv/browse/4.html'),
       HumanVerificationCategory('綜藝', 'https://gitube.tv/browse/29.html'),

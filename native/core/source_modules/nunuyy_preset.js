@@ -366,53 +366,51 @@ function detail(sourceId) {
   // 其他分類僅當全部標籤都是版本名時摺疊。摺成 1 集正片，其餘
   // slug 以 playbackVariants 帶給 resolveMedia 合併線路自動換源，
   // 不顯示手動線路選擇器（Chen 2026-12-26）。
+  // Chen 2027-01-01: a line/episode with no playable data is
+  // deleted, never kept as a dead choice — every work is
+  // checked at detail, not only folded movie versions
+  // (《貓的威尼斯奇旅 Gatto》動漫共2集，線路2無法播放、線路1
+  // 可以）. Probe each chapter's plays once: proven-empty
+  // (video_plays empty / no play_data) is deleted, a probe
+  // transport error keeps the chapter (unknown is not proven
+  // dead). Bounded to small chapter sets so a long series
+  // detail never serially probes hundreds of episodes.
+  function chapterHasPlays(chapter) {
+    var probeUrl = chapter.pageUrl || "";
+    var probePath = probeUrl.replace(/^https?:\/\/[^/]+/i, "");
+    if (!probePath) return true;
+    try {
+      // Direct fetch: an empty video_plays body is shorter
+      // than fetchPath's minimum-page guard and would read
+      // as a transport failure, keeping the dead line.
+      var probeRes = host.fetch({
+        url: activeBase + probePath,
+        headers: {
+          "User-Agent": UA,
+          "Referer": chapter.referer || activeBase + "/"
+        },
+        timeoutMs: 6000,
+        limit: 2 * 1024 * 1024,
+        acceptStatus: [400, 403, 404, 500]
+      });
+      if (!probeRes || probeRes.status >= 400) {
+        throw new Error("probe HTTP " + (probeRes && probeRes.status));
+      }
+      var probeJson = JSON.parse(str(probeRes.body));
+      var plays = (probeJson && Array.isArray(probeJson.video_plays))
+        ? probeJson.video_plays : [];
+      return plays.some(function (entry) {
+        return entry && str(entry.play_data).trim() !== "";
+      });
+    } catch (probeError) {
+      return true;
+    }
+  }
   var foldVersions = chapters.length > 0 &&
     (parsed.cat === "dianying" ||
       chapters.every(function (c) { return isVersionLabel(c.title); }));
   if (foldVersions) {
-    // Chen 2027-01-01: a version line with no playable data is
-    // deleted, never kept as a dead choice. Probe each folded
-    // version's plays once at detail: one playable version
-    // stays alone, several playable versions keep main/backup
-    // auto-switch, none playable means the work has no
-    // playable episode at all (formal empty detail, not a
-    // fake 正片 that fails on play). A probe transport error
-    // keeps the version (unknown is not proven dead).
-    var playable = [];
-    for (var vi = 0; vi < chapters.length; vi++) {
-      var probeUrl = chapters[vi].pageUrl || "";
-      var probePath = probeUrl.replace(/^https?:\/\/[^/]+/i, "");
-      var hasPlays = true;
-      if (probePath) {
-        try {
-          // Direct fetch: an empty video_plays body is shorter
-          // than fetchPath's minimum-page guard and would read
-          // as a transport failure, keeping the dead line.
-          var probeRes = host.fetch({
-            url: activeBase + probePath,
-            headers: {
-              "User-Agent": UA,
-              "Referer": chapters[vi].referer || activeBase + "/"
-            },
-            timeoutMs: 6000,
-            limit: 2 * 1024 * 1024,
-            acceptStatus: [400, 403, 404, 500]
-          });
-          if (!probeRes || probeRes.status >= 400) {
-            throw new Error("probe HTTP " + (probeRes && probeRes.status));
-          }
-          var probeJson = JSON.parse(str(probeRes.body));
-          var plays = (probeJson && Array.isArray(probeJson.video_plays))
-            ? probeJson.video_plays : [];
-          hasPlays = plays.some(function (entry) {
-            return entry && str(entry.play_data).trim() !== "";
-          });
-        } catch (probeError) {
-          hasPlays = true;
-        }
-      }
-      if (hasPlays) playable.push(chapters[vi]);
-    }
+    var playable = chapters.filter(chapterHasPlays);
     if (!playable.length) {
       chapters = [];
     } else {
@@ -435,6 +433,8 @@ function detail(sourceId) {
         playbackVariants: variantUrls
       }];
     }
+  } else if (chapters.length > 0 && chapters.length <= 12) {
+    chapters = chapters.filter(chapterHasPlays);
   }
 
   // 數字集數按集號升序並顯示純數字；日期命名綜藝（20260905、

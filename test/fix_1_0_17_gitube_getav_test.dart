@@ -632,4 +632,29 @@ void main() {
     expect(verificationDetailHijackGracePolls, greaterThanOrEqualTo(6));
     expect(verificationDetailHijackReloadLimit, 5);
   });
+
+  test('AI短劇 is gitube browse/32, not gimyai 38 (Chen 2027-01-01)', () {
+    final config = humanVerificationConfigs['xykk']!;
+    final ai = config.categories.singleWhere((c) => c.name == 'AI短劇');
+    expect(ai.url, 'https://gitube.tv/browse/32.html');
+    final groups = verificationGitubeFilterGroups('AI短劇');
+    final urls = [
+      for (final group in groups)
+        for (final option in group.$2) option.url,
+    ];
+    expect(urls, isNotEmpty);
+    expect(urls.every((u) => u.contains('/filter/32-')), isTrue);
+  });
+
+  test('xykk background count proof parses only proven counts', () {
+    expect(
+      verificationXykkCountsFromResult('{"123":316,"456":1,"x":9,"789":0}'),
+      {'123': 316, '456': 1},
+    );
+    expect(verificationXykkCountsFromResult(null), isEmpty);
+    expect(verificationXykkCountsFromResult('challenge'), isEmpty);
+    final script = verificationXykkCountsFetchScript(['123']);
+    expect(script, contains("/title/' + id + '.html"));
+    expect(script, contains('/watch/'));
+  });
 }
