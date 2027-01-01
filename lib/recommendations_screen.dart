@@ -249,6 +249,7 @@ class _RecommendationsScreenState extends State<RecommendationsScreen> {
                             gridDelegate: dramaGridDelegate(
                               context,
                               constraints.maxWidth - 32,
+                              columnWidth: constraints.maxWidth,
                             ),
                             delegate: SliverChildBuilderDelegate((
                               context,

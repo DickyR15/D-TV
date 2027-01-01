@@ -23535,6 +23535,7 @@ class _HumanVerificationCatalogViewState
                                       gridDelegate: dramaGridDelegate(
                                         context,
                                         gridWidth,
+                                        columnWidth: gridConstraints.maxWidth,
                                       ),
                                       delegate: SliverChildBuilderDelegate((
                                         context,

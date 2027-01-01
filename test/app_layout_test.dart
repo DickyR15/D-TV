@@ -43,6 +43,24 @@ void main() {
       expect(posterColumnsForWidth(FormFactor.window, 1366), 6);
       expect(posterColumnsForWidth(FormFactor.window, 1920), 9);
     });
+
+    test('Windows default window is 5 across for every source', () {
+      // Chen 2027-01-01: default 1280-wide Windows window (not
+      // maximized) showed verification sources 4 across while
+      // other sources showed 5, because verification grids
+      // counted columns from the padded grid width and the home
+      // catalog from the full catalog area. Both bases are now
+      // the full catalog area (window minus side rail).
+      const windowWidth = 1280.0;
+      final catalogWidth =
+          windowWidth -
+          AppLayout.sideNavigationWidth(windowWidth, FormFactor.window);
+      expect(posterColumnsForWidth(FormFactor.window, catalogWidth), 5);
+      // The old padded basis (24 px padding each side) is what
+      // produced 4; keep it documented so callers do not regress
+      // to passing the padded width as the column basis.
+      expect(posterColumnsForWidth(FormFactor.window, catalogWidth - 48), 4);
+    });
   });
 
   group('interface mode resolution', () {

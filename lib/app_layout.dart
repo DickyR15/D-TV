@@ -307,7 +307,10 @@ int desktopPosterColumnsForWidth(double width) {
 /// The one poster-column rule for every source catalog (Chen
 /// 2027-01-01: 所有片源一排 5 部 on his Android TV; verification
 /// sources previously used a denser TV formula and showed 6).
-/// [width] is the catalog content width. TV: 5 columns at
+/// [width] is the catalog area width before grid padding (the
+/// home catalog basis; padded grid widths must pass the full
+/// area as columnWidth or they lose a column at threshold
+/// widths). TV: 5 columns at
 /// >=620, 3 at >=420, else 2. Phone stays 3; pad/window scale
 /// with width. No source may override this.
 int posterColumnsForWidth(FormFactor formFactor, double width) =>

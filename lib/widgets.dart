@@ -1346,11 +1346,22 @@ class StatusPanel extends StatelessWidget {
   );
 }
 
-SliverGridDelegate dramaGridDelegate(BuildContext context, double width) {
+SliverGridDelegate dramaGridDelegate(
+  BuildContext context,
+  double width, {
+  double? columnWidth,
+}) {
   final formFactor = AppLayout.formFactorOf(context);
   // Columns come from the shared all-source rule
   // (posterColumnsForWidth); only spacing varies by form factor.
-  final columns = posterColumnsForWidth(formFactor, width);
+  // [columnWidth] is the catalog area width before grid padding:
+  // the home catalog counts columns from that full width, while
+  // verification/recommendation/saved grids hand over the padded
+  // grid width, which dropped them one column at the Windows
+  // default window size (Chen 2027-01-01: verification sources
+  // 4 across, other sources 5). Count from the same basis
+  // everywhere; [width] still sizes the tiles.
+  final columns = posterColumnsForWidth(formFactor, columnWidth ?? width);
   final (spacing, mainSpacing) = switch (formFactor) {
     FormFactor.phone => (10.0, 22.0),
     FormFactor.pad => (18.0, 22.0),

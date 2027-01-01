@@ -4712,7 +4712,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                         crossAxisSpacing: gridSpacing,
                                         mainAxisSpacing: gridSpacing,
                                       )
-                                    : dramaGridDelegate(context, gridWidth),
+                                    : dramaGridDelegate(
+                                        context,
+                                        gridWidth,
+                                        columnWidth: constraints.maxWidth,
+                                      ),
                                 delegate: SliverChildBuilderDelegate(
                                   (_, index) => _catalogTile(items[index]),
                                   childCount: items.length,

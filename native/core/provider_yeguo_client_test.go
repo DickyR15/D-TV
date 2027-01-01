@@ -140,3 +140,41 @@ func TestResolveYeguoMediaKeepsCodecAlternatives(t *testing.T) {
 		t.Fatalf("playback choices lost yeguo alternatives: %+v", choices.media)
 	}
 }
+
+func TestYeguoPersistedAccessReusedAcrossLaunches(t *testing.T) {
+	// Chen 2027-01-01: first catalog waited on full discovery
+	// every launch. A persisted configuration must be reused
+	// without any network discovery.
+	dir := t.TempDir()
+	downloader := &Downloader{cfg: Config{dataDir: dir}}
+	client := &yeguoAPIClient{downloader: downloader, site: yeguoBaseURL}
+	access := &yeguoAccess{
+		base: "https://attract.vgbyziuz.cc/api.php", site: yeguoBaseURL,
+		key: make([]byte, 16), iv: make([]byte, 16), signKey: []byte("fixture"),
+		identifier: "fixture", loadedAt: time.Now(),
+	}
+	client.persistAccess(access)
+
+	// Fresh client (new launch): configuration comes from disk.
+	fresh := &yeguoAPIClient{downloader: downloader, site: yeguoBaseURL}
+	got, err := fresh.configuration(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.base != access.base || got.site != access.site || got.identifier == "" {
+		t.Fatalf("persisted access not reused: %+v", got)
+	}
+
+	// Stale copy is rejected and cleared copies do not load.
+	stale := *access
+	stale.loadedAt = time.Now().Add(-25 * time.Hour)
+	fresh.persistAccess(&stale)
+	if loaded := fresh.loadPersistedAccess(); loaded != nil {
+		t.Fatalf("stale persisted access loaded: %+v", loaded)
+	}
+	fresh.persistAccess(access)
+	fresh.clearPersistedAccess()
+	if loaded := fresh.loadPersistedAccess(); loaded != nil {
+		t.Fatalf("cleared persisted access loaded: %+v", loaded)
+	}
+}
