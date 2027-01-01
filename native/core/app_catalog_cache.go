@@ -30,7 +30,12 @@ const nativeCatalogTTL = 15 * time.Minute
 // before the card/detail identity check could carry one work's
 // title/poster under another work's id even after epoch 1;
 // purge the audited sources once more.
-const nativeCatalogCacheEpoch = 2
+// Epoch 3 (Chen 2027-01-01 chaoliu duplicated posters still
+// showing after the imgstream2/1v.jpg fix): rows and cover
+// files bound to the site logo by older builds survived the
+// upgrade in the persisted catalog/cover caches; purge the
+// audited sources once more so every card rebinds fresh.
+const nativeCatalogCacheEpoch = 3
 
 // nativePosterBoundSource: adult restricted sources plus
 // gimyai, whose poster spliced across works in cache merges

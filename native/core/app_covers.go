@@ -1660,6 +1660,65 @@ func nativeSitePlaceholderPoster(data []byte) bool {
 	return nativeBrightGrayPlaceholderPoster(data, 400, 560, 131072)
 }
 
+// nativeChaoliuLogoPoster reports chaoliu's site logo served
+// as poster artwork: a near-black field with a white ring/V
+// glyph and no colour at all (Chen 2027-01-01: 200GANA-3418,
+// 300MIUM-1390, 393OTIM-672 cards all showed the same black
+// ring after the imgstream2 host and 1v.jpg URL fixes — the
+// logo bytes also arrive under per-work poster addresses and
+// from cover files cached by older builds, so URL heuristics
+// cannot see it; only the pixels can). Scoped to chaoliu and
+// to a two-tone neutral shape: >=70% near-black neutral,
+// the rest near-white neutral, <2% coloured or mid-tone
+// pixels. Real artwork — even a dark cover — carries colour
+// or mid-tones well past that bound.
+func nativeChaoliuLogoPoster(data []byte) bool {
+	if len(data) == 0 || len(data) > 131072 {
+		return false
+	}
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || config.Width < 64 || config.Height < 64 ||
+		config.Width > 800 || config.Height > 800 {
+		return false
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return false
+	}
+	bounds := img.Bounds()
+	total, nearBlack, nearWhite, other := 0, 0, 0, 0
+	for y := bounds.Min.Y; y < bounds.Max.Y; y += 2 {
+		for x := bounds.Min.X; x < bounds.Max.X; x += 2 {
+			r, g, b, _ := img.At(x, y).RGBA()
+			r, g, b = r>>8, g>>8, b>>8
+			total++
+			hi, lo := r, r
+			if g > hi {
+				hi = g
+			}
+			if b > hi {
+				hi = b
+			}
+			if g < lo {
+				lo = g
+			}
+			if b < lo {
+				lo = b
+			}
+			switch {
+			case hi-lo <= 12 && hi <= 40:
+				nearBlack++
+			case hi-lo <= 12 && lo >= 200:
+				nearWhite++
+			default:
+				other++
+			}
+		}
+	}
+	return total > 0 && nearBlack*100 >= total*70 &&
+		nearWhite > 0 && other*100 <= total*3
+}
+
 func nativeBrightGrayPlaceholderPoster(data []byte, maxWidth, maxHeight, maxBytes int) bool {
 	if len(data) == 0 || len(data) > maxBytes {
 		return false
@@ -1739,6 +1798,11 @@ func nativeCoverCacheImageValid(source, cacheClass, path string) bool {
 	if nativeSitePlaceholderPoster(data) {
 		return false
 	}
+	if source == sourceChaoliu && nativeChaoliuLogoPoster(data) {
+		// Logo bytes cached by an older build must be evicted
+		// so the real poster (or repair) runs on first read.
+		return false
+	}
 	if duoduoProvider || nativeCoverRetrySource(source) {
 		if nativeValidateDuoduoProviderPoster(data) != nil {
 			return false
@@ -1774,6 +1838,9 @@ func (cache *nativeCoverCache) downloadAttempt(
 	}
 	if source == sourceNunuyy && nativeNunuyyPlaceholderPoster(data) {
 		return nil, fmt.Errorf("%w：努努影院海報為站方佔位圖", errNativeCoverInvalidImage)
+	}
+	if source == sourceChaoliu && nativeChaoliuLogoPoster(data) {
+		return nil, fmt.Errorf("%w：chaoliu 海報為站方 logo", errNativeCoverInvalidImage)
 	}
 	if nativeSitePlaceholderPoster(data) {
 		// Same bright-gray no-poster shape on any source

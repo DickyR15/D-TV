@@ -186,3 +186,29 @@ func TestNunuyyPlaceholderWebPShape(t *testing.T) {
 		t.Fatal("cached nunuyy real webp poster must stay valid")
 	}
 }
+
+// chaoliu 站方 logo（黑底白環、無色彩）以每部作品自己的
+// 海報位址或舊快取 bytes 出現時，URL 檢查抓不到，必須靠
+// 像素形狀拒絕（Chen 2027-01-01 200GANA-3418 等黑環卡）。
+// 深色但有色彩/中間調的真海報必須放行。
+func TestChaoliuLogoPosterShape(t *testing.T) {
+	logo := encodePlaceholderTestJPEG(t, 300, 300, func(x, y int) color.Color {
+		dx, dy := x-150, y-150
+		if dx*dx+dy*dy > 80*80 && dx*dx+dy*dy < 110*110 {
+			return color.RGBA{240, 240, 240, 255}
+		}
+		return color.RGBA{10, 10, 10, 255}
+	})
+	if !nativeChaoliuLogoPoster(logo) {
+		t.Fatal("chaoliu black-ring logo not detected")
+	}
+	darkArtwork := encodePlaceholderTestJPEG(t, 300, 300, func(x, y int) color.Color {
+		if y > 100 && y < 220 {
+			return color.RGBA{120, 60, 40, 255}
+		}
+		return color.RGBA{15, 15, 20, 255}
+	})
+	if nativeChaoliuLogoPoster(darkArtwork) {
+		t.Fatal("dark colourful poster misdetected as chaoliu logo")
+	}
+}

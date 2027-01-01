@@ -15,11 +15,16 @@ import 'local_store.dart';
 import 'models.dart';
 import 'remote_widgets.dart';
 
-/// Covers crop centred. chaoliu's duplicated V posters were
-/// the site logo bound after its imgstream2 host was missing
-/// from the allowlist (Chen 2027-01-01), not a crop issue.
+/// Covers crop centred, except chaoliu: its posters are
+/// landscape DVD-cover scans (back cover / studio mascot on
+/// the left half, front cover on the right half), so a centre
+/// crop into the portrait card lands on the mascot/seam and
+/// same-series works look like duplicated posters (770RABI
+/// pink rabbit, Chen 2027-01-01). Bias to the front-cover
+/// half; portrait front-only covers crop vertically, where
+/// the horizontal alignment has no effect.
 Alignment coverAlignmentForSource(String source) =>
-    Alignment.center;
+    source == 'chaoliu' ? const Alignment(0.9, 0) : Alignment.center;
 
 Future<void> saveUserChange(
   BuildContext context,
