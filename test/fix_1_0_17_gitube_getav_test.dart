@@ -811,4 +811,103 @@ void main() {
       expect(isTrailerEpisodeLabel(label), isFalse, reason: label);
     }
   });
+
+  test('ad badge prefix is deleted from card titles', () {
+    expect(
+      verificationCleanCardTitle('[廣告] MDX-082 戰女無雙'),
+      'MDX-082 戰女無雙',
+    );
+    expect(verificationCleanCardTitle('【廣告】ABC-123 作品'), 'ABC-123 作品');
+    expect(verificationCleanCardTitle('［广告］ABC-123 作品'), 'ABC-123 作品');
+    expect(verificationCleanCardTitle('（廣告）ABC-123 作品'), 'ABC-123 作品');
+    expect(verificationCleanCardTitle('ABC-123 廣告作品'), 'ABC-123 廣告作品');
+    // Cached cards heal through verificationCardDrama.
+    final drama = verificationCardDrama(
+      humanVerificationConfigs['jable']!,
+      const VerificationCard(
+        '[廣告] MDX-082 戰女無雙',
+        'https://jable.tv/videos/mdx-082/',
+        'https://cdn.example.com/a.jpg',
+      ),
+    );
+    expect(drama.title, 'MDX-082 戰女無雙');
+  });
+
+  test('post-verification empty page never seed-reloads into the loop', () {
+    expect(
+      verificationCatalogEmptyPollLimitFor(challengeSeen: false),
+      verificationCatalogEmptyPollLimit,
+    );
+    expect(
+      verificationCatalogEmptyPollLimitFor(challengeSeen: true),
+      verificationPostChallengeEmptyPollLimit,
+    );
+    expect(
+      verificationSeedReloadAllowed(challengeSeen: true, reloads: 0),
+      isFalse,
+    );
+    expect(
+      verificationSeedReloadAllowed(challengeSeen: false, reloads: 0),
+      isTrue,
+    );
+    expect(
+      verificationSeedReloadAllowed(challengeSeen: false, reloads: 2),
+      isFalse,
+    );
+    // 60 empty polls after a tick is still waiting, not failed.
+    expect(
+      verificationCatalogEntryDecision(
+        challenge: false,
+        itemCount: 0,
+        emptyPolls: 60,
+        emptyPollLimit: verificationCatalogEmptyPollLimitFor(
+          challengeSeen: true,
+        ),
+      ),
+      VerificationCatalogEntry.wait,
+    );
+    expect(
+      verificationCatalogEntryDecision(
+        challenge: false,
+        itemCount: 0,
+        emptyPolls: verificationPostChallengeEmptyPollLimit,
+        emptyPollLimit: verificationCatalogEmptyPollLimitFor(
+          challengeSeen: true,
+        ),
+      ),
+      VerificationCatalogEntry.failed,
+    );
+  });
+
+  test('getav full page accepts without stability or capFetch wait', () {
+    expect(
+      verificationGetavStableWait(
+        sourceId: 'getav',
+        stablePolls: 1,
+        attempt: 0,
+        maxAttempt: 6,
+        itemCount: 40,
+      ),
+      isFalse,
+    );
+    expect(
+      verificationGetavStableWait(
+        sourceId: 'getav',
+        stablePolls: 1,
+        attempt: 0,
+        maxAttempt: 6,
+        itemCount: 39,
+      ),
+      isTrue,
+    );
+    expect(
+      verificationGetavCapFetchWait(
+        sourceId: 'getav',
+        pending: 40,
+        waits: 0,
+        maxWaits: 0,
+      ),
+      isFalse,
+    );
+  });
 }

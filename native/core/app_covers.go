@@ -659,7 +659,12 @@ func (cache *nativeCoverCache) recordDuoduoPosterAttempt(
 	if source == "" {
 		source = sourceFromDramaID(drama.ID)
 	}
-	if source != sourceDuoduo {
+	// wsrv edge attempts log for every source: MissAV's
+	// cover_failed 404s carried no attempt lines (this
+	// recorder was duoduo-only), so Chen's log could not
+	// prove the edge fallback ran at all (2027-01-01).
+	if source != sourceDuoduo &&
+		coverAddressHost(attempt.address) != "wsrv.nl" {
 		return
 	}
 	parsed, parseErr := url.Parse(strings.TrimSpace(attempt.address))

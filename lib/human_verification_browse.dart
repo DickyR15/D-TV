@@ -912,6 +912,7 @@ VerificationCatalogEntry verificationCatalogEntryDecision({
   required int emptyPolls,
   int renderedWorks = 0,
   bool challengeWidget = false,
+  int emptyPollLimit = verificationCatalogEmptyPollLimit,
 }) {
   // A page that already renders readable works is loaded even
   // when a hidden Turnstile iframe keeps the challenge flag
@@ -935,7 +936,7 @@ VerificationCatalogEntry verificationCatalogEntryDecision({
   if (renderedWorks >= 3) return VerificationCatalogEntry.wait;
   if (challenge) return VerificationCatalogEntry.challenge;
   if (itemCount > 0) return VerificationCatalogEntry.enter;
-  if (emptyPolls >= verificationCatalogEmptyPollLimit) {
+  if (emptyPolls >= emptyPollLimit) {
     return VerificationCatalogEntry.failed;
   }
   return VerificationCatalogEntry.wait;
@@ -998,6 +999,32 @@ bool verificationCatalogStuckReveal({
   required bool challengeNow,
 }) =>
     !challengeNow && itemCount < 3 && loadingPolls >= limit;
+
+/// Post-verification empty wait (javrate/xo Android TV, Chen
+/// 2027-01-01, third round): the log shows the tick-box
+/// challenge clearing within a few polls, then extraction
+/// reading zero works for the whole 60-poll empty budget,
+/// then a seed reload — which throws the just-completed
+/// verification away and the site asks again, forever.
+/// After a challenge was seen this entry the empty budget
+/// is far longer (the post-tick redirect/render on a slow
+/// TV WebView gets its time, page revealed meanwhile), and
+/// exhausting it fails formally instead of seed-reloading
+/// back into verification. A challenge that clears empty
+/// three rounds in a row is the site looping verification
+/// itself: formal failure with retry, never a fourth loop.
+const verificationPostChallengeEmptyPollLimit = 240;
+const verificationChallengeRoundLimit = 3;
+
+int verificationCatalogEmptyPollLimitFor({required bool challengeSeen}) =>
+    challengeSeen
+        ? verificationPostChallengeEmptyPollLimit
+        : verificationCatalogEmptyPollLimit;
+
+bool verificationSeedReloadAllowed({
+  required bool challengeSeen,
+  required int reloads,
+}) => !challengeSeen && reloads < 2;
 
 /// Mirror-seed rotation for sources with [HumanVerificationConfig]
 /// mirror hosts (huaduys). Chen #2985: www.huaduys.org answered
@@ -1820,6 +1847,16 @@ final _verificationDurationPattern = RegExp(r'\b\d{1,2}:\d{2}(?::\d{2})?\b');
 String verificationDurationIn(String text) =>
     _verificationDurationPattern.firstMatch(text)?.group(0) ?? '';
 
+/// Leading ad badge the site fuses into the work title
+/// (Jable 無碼 listing: 「[廣告] MDX-082 …」, Chen 2027-01-01 —
+/// the work is real, only the badge is not its name; delete
+/// the badge, keep the work). Bracket variants both widths,
+/// repeated badges collapse too.
+final _verificationAdBadgePrefix = RegExp(
+  r'^(?:[\[\【\［\(\（]\s*(?:廣告|广告|AD)\s*[\]\】\］\)\）]\s*)+',
+  caseSensitive: false,
+);
+
 /// Card title with any duration chip and excess whitespace removed.
 String verificationCleanCardTitle(String raw) => raw
     .replaceAll(_verificationDurationPattern, ' ')
@@ -1830,6 +1867,7 @@ String verificationCleanCardTitle(String raw) => raw
     // badge, not title; a badge-only title is left for the
     // merge/filter layers to reject in favour of the heading row.
     .replaceFirst(RegExp(r'^(19|20)\d{2}\s*\d{1,4}\s*/\s*\d{1,4}\s*(?=\D)'), '')
+    .replaceFirst(_verificationAdBadgePrefix, '')
     .trim();
 
 /// Display title for a card whose site concatenates an alias
@@ -2876,9 +2914,14 @@ Drama verificationCardDrama(
   // the canonical latter name (Chen 2026-12-31), keeping the
   // site's concatenated name as originalTitle. Applied here
   // so cached cards heal too, not only fresh extractions.
-  final cardTitle = config.sourceId == 'xykk'
-      ? verificationAliasCardTitle(card.title)
-      : card.title;
+  // Cleaned here too so cached cards heal: a stored
+  // 「[廣告] …」 title displays without the badge (Jable,
+  // Chen 2027-01-01), exactly like a fresh extraction.
+  final cardTitle = verificationCleanCardTitle(
+    config.sourceId == 'xykk'
+        ? verificationAliasCardTitle(card.title)
+        : card.title,
+  );
   // Known alias titles display under the canonical name
   // （訊號2 -> 信號2） with the site name kept for traceability;
   // a tv/ detail path proves the TV category for 訊號 alone.
@@ -7292,7 +7335,17 @@ bool verificationGetavStableWait({
   required int stablePolls,
   required int attempt,
   required int maxAttempt,
-}) => sourceId == 'getav' && stablePolls < 2 && attempt < maxAttempt;
+  int itemCount = 0,
+}) =>
+    sourceId == 'getav' &&
+    // A full 40-work page is already the complete listing;
+    // waiting for a second identical signature only delayed
+    // every Android TV category switch by seconds while
+    // capFetch drained behind it (Chen 2027-01-01 log:
+    // cards=40 withCover=40, then three more polls).
+    itemCount < 40 &&
+    stablePolls < 2 &&
+    attempt < maxAttempt;
 
 /// Poster-bytes fetch (capFetch) still in flight at a catalog
 /// finalization point: the bound site-hosted cover addresses
@@ -15133,6 +15186,13 @@ class _HumanVerificationCatalogViewState
   // empty page (see verificationChallengeHold).
   bool _challengeLatched = false;
   int _challengeClearPolls = 0;
+  // A genuine challenge was revealed this entry and rounds
+  // of it that cleared with no readable works (javrate/xo
+  // verification loop, Chen 2027-01-01): drives the long
+  // post-verification empty budget and the no-seed-reload
+  // rule in verificationSeedReloadAllowed.
+  bool _challengeSeenThisEntry = false;
+  int _challengeRounds = 0;
   // Consecutive entry polls stuck masked (page never ready /
   // extraction answering null): bounded, then the page is
   // revealed for the user instead of loading forever.
@@ -15619,6 +15679,11 @@ class _HumanVerificationCatalogViewState
       final detail = widget.config.detailUrl(detailDrama.sourceId);
       if (verificationIsSourceUrl(widget.config, detail)) return detail;
     }
+    // GetAV entry loads the selected category directly: the
+    // landing page first only added a full page load before
+    // the category auto-load discarded it (Chen 2027-01-01
+    // Android TV log: landing ~2s, then category ~5s).
+    if (widget.sourceId == 'getav') return _selectedListingUrl();
     return _activeSeedUrl;
   }
 
@@ -18716,6 +18781,7 @@ class _HumanVerificationCatalogViewState
     _catalogLoadingPolls = 0;
     if (challengeNow) {
       _challengeLatched = true;
+      _challengeSeenThisEntry = true;
       _challengeClearPolls = 0;
     } else if (verificationChallengeHold(
       latched: _challengeLatched,
@@ -18733,11 +18799,31 @@ class _HumanVerificationCatalogViewState
       });
       return;
     } else if (_challengeLatched && items.length < 3) {
-      // Sustained challenge-free empty page: release the
-      // latch and resume the masked wait/reload path.
+      // Sustained challenge-free empty page: the tick-box
+      // cleared but no works are readable yet. Release the
+      // latch into the long post-verification wait below —
+      // never the old masked 60-poll budget ending in a seed
+      // reload that re-asks verification (javrate/xo loop).
       _challengeLatched = false;
       _challengeClearPolls = 0;
       _catalogEmptyPolls = 0;
+      _challengeRounds++;
+      DiaryService.add(
+        '[VerifyCatalog] source=${widget.sourceId} '
+        'stage=challenge-cleared rounds=$_challengeRounds '
+        'path=${Uri.tryParse(pageUrl)?.path ?? ''} '
+        'readyState=$readyState '
+        'renderedWorks=${(data['renderedWorks'] as num?)?.toInt() ?? 0} '
+        'raw=${(data['items'] as List? ?? const []).length}',
+      );
+      if (_challengeRounds >= verificationChallengeRoundLimit) {
+        _catalogEntryFailed = true;
+        setState(() {
+          _showWebView = true;
+          _status = '站方反覆要求驗證，目錄仍讀不到作品，請稍後重新進入此站源重試';
+        });
+        return;
+      }
     }
     final sparseHuaduys =
         const {
@@ -18816,7 +18902,12 @@ class _HumanVerificationCatalogViewState
           // no merge poll left, so posters trickled in one by
           // one through the native path (Chen 2026-12-31).
           // Wait boundedly for the in-page bytes instead.
-          maxWaits: widget.sourceId == 'getav' ? 1 : 10,
+          // GetAV never waits: on Android TV every capFetch
+          // byte fetch failed HTTP (40/40 in Chen's log) while
+          // covers already bound by address, so the wait only
+          // delayed the catalog. Posters display via the
+          // bound addresses; huaduys keeps its byte wait.
+          maxWaits: widget.sourceId == 'getav' ? 0 : 10,
         )) {
       _getavCapFetchWaits++;
       setState(() => _status = '作品已載入，正在等待海報…');
@@ -18829,6 +18920,9 @@ class _HumanVerificationCatalogViewState
       emptyPolls: _catalogEmptyPolls,
       renderedWorks: (data['renderedWorks'] as num?)?.toInt() ?? 0,
       challengeWidget: data['challengeWidget'] == true,
+      emptyPollLimit: verificationCatalogEmptyPollLimitFor(
+        challengeSeen: _challengeSeenThisEntry,
+      ),
     )) {
       case VerificationCatalogEntry.challenge:
         // Only a real challenge uncovers the page; a homepage
@@ -18866,7 +18960,11 @@ class _HumanVerificationCatalogViewState
         if (((data['renderedWorks'] as num?)?.toInt() ?? 0) >= 3) {
           _catalogChallengeEmptyPolls++;
         }
-        if (_catalogChallengeEmptyPolls >= 12 && _catalogChallengeReloads < 2) {
+        if (_catalogChallengeEmptyPolls >= 12 &&
+            verificationSeedReloadAllowed(
+              challengeSeen: _challengeSeenThisEntry,
+              reloads: _catalogChallengeReloads,
+            )) {
           _catalogChallengeReloads++;
           _catalogChallengeEmptyPolls = 0;
           setState(() {
@@ -18877,10 +18975,31 @@ class _HumanVerificationCatalogViewState
           await _loadUrl(_activeSeedUrl);
           return;
         }
-        setState(() {
-          _showWebView = false;
-          _status = '正在載入目錄…';
-        });
+        if (_challengeSeenThisEntry) {
+          // Post-verification wait: keep the page revealed so
+          // Chen sees the actual state (and can tick again if
+          // the box returns) instead of a masked loading
+          // screen, and log progress so the next log shows
+          // how long the cleared page stayed empty.
+          if (_catalogEmptyPolls == 1 || _catalogEmptyPolls % 40 == 0) {
+            DiaryService.add(
+              '[VerifyCatalog] source=${widget.sourceId} '
+              'stage=post-challenge-empty polls=$_catalogEmptyPolls '
+              'path=${Uri.tryParse(pageUrl)?.path ?? ''} '
+              'readyState=$readyState '
+              'renderedWorks=${(data['renderedWorks'] as num?)?.toInt() ?? 0}',
+            );
+          }
+          setState(() {
+            _showWebView = true;
+            _status = '驗證已完成，正在等待目錄載入…若下方再次出現驗證勾選框，請親自完成';
+          });
+        } else {
+          setState(() {
+            _showWebView = false;
+            _status = '正在載入目錄…';
+          });
+        }
         return;
       case VerificationCatalogEntry.failed:
         // A seed that loads but never yields works (blank/error
@@ -18898,7 +19017,10 @@ class _HumanVerificationCatalogViewState
         // read raw=0 for 60 polls and failed formally while a
         // fresh load renders the grid (Chen 2026-12-31).
         // Bounded seed reloads first, formal fail only after.
-        if (_catalogChallengeReloads < 2) {
+        if (verificationSeedReloadAllowed(
+          challengeSeen: _challengeSeenThisEntry,
+          reloads: _catalogChallengeReloads,
+        )) {
           _catalogChallengeReloads++;
           _catalogEmptyPolls = 0;
           DiaryService.add(
@@ -18924,7 +19046,16 @@ class _HumanVerificationCatalogViewState
           'renderedWorks=${(data['renderedWorks'] as num?)?.toInt() ?? 0} '
           'polls=$_catalogEmptyPolls',
         );
-        setState(() => _status = '讀不到作品列表：站方頁面已載入但沒有可辨識的作品，請切換分類或重新進入此站源重試');
+        setState(() {
+          // After a completed verification, exhausting the
+          // long wait fails formally with the page revealed —
+          // a seed reload here is exactly what looped
+          // javrate/xo back into verification.
+          _showWebView = _challengeSeenThisEntry;
+          _status = _challengeSeenThisEntry
+              ? '驗證已完成但站方目錄仍讀不到作品，請稍後重新進入此站源重試'
+              : '讀不到作品列表：站方頁面已載入但沒有可辨識的作品，請切換分類或重新進入此站源重試';
+        });
         return;
       case VerificationCatalogEntry.enter:
         break;
@@ -18933,6 +19064,8 @@ class _HumanVerificationCatalogViewState
     _catalogChallengeReloads = 0;
     _challengeLatched = false;
     _challengeClearPolls = 0;
+    _challengeSeenThisEntry = false;
+    _challengeRounds = 0;
     _catalogLoadingPolls = 0;
     _catalogStuckRevealed = false;
     unawaited(HumanVerificationStore.saveVerifiedAt(widget.sourceId));
@@ -19330,6 +19463,7 @@ class _HumanVerificationCatalogViewState
             stablePolls: getavStablePolls,
             attempt: attempt,
             maxAttempt: 6,
+            itemCount: items.length,
           )) {
             unawaited(_scrollCatalogForLazy());
             continue;
@@ -19349,7 +19483,7 @@ class _HumanVerificationCatalogViewState
               // GetAV: show the catalog sooner, posters fill
               // in behind it (Chen 2027-01-01: GetAV 載入目錄
               // 再快一點）; huaduys keeps its longer byte wait.
-              maxWaits: widget.sourceId == 'getav' ? 2 : 6,
+              maxWaits: widget.sourceId == 'getav' ? 0 : 6,
             )) {
           getavCapFetchWaits++;
           unawaited(_scrollCatalogForLazy());
@@ -19769,6 +19903,7 @@ class _HumanVerificationCatalogViewState
             stablePolls: stablePolls,
             attempt: attempt,
             maxAttempt: maxAttempts - 1,
+            itemCount: items.length,
           )) {
         continue;
       }
@@ -19786,7 +19921,7 @@ class _HumanVerificationCatalogViewState
             sourceId: widget.sourceId,
             pending: verificationCapFetchPending(data),
             waits: capFetchWaits,
-            maxWaits: 6,
+            maxWaits: widget.sourceId == 'getav' ? 0 : 6,
           )) {
         capFetchWaits++;
         if (maxAttempts < 40) maxAttempts = 40;
@@ -23395,6 +23530,9 @@ class _HumanVerificationCatalogViewState
                       setState(() {
                         _catalogEntryFailed = false;
                         _catalogEmptyPolls = 0;
+                        _challengeSeenThisEntry = false;
+                        _challengeRounds = 0;
+                        _challengeLatched = false;
                         _detailEmptyPolls = 0;
                         _detailHijackReloads = 0;
                         _resetMirrorRotation();
