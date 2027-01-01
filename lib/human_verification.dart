@@ -662,34 +662,43 @@ const humanVerificationUserAgent =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
     '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-/// Sources Chen reported stuck at the security verification on
-/// iOS (2026-12-23: javrate/xo 安全驗證跳不過去， Windows
-/// flow normal). Only these change on iOS; Jable and every
-/// other source keep their exact previous WebView identity.
-const verificationIosChallengeSources = {'javrate', 'xo'};
+/// Sources Chen reported stuck at the security verification
+/// outside Windows (2026-12-23 iOS: javrate/xo 安全驗證跳不
+/// 過去；2027-01-01 Android TV: 打勾後驗證失敗、目錄讀不到
+/// 作品，Windows flow normal both times). Only these change;
+/// Jable and every other source keep their exact previous
+/// WebView identity on every platform.
+const verificationNativeIdentitySources = {'javrate', 'xo'};
+
+/// Back-compat name for the same set.
+const verificationIosChallengeSources = verificationNativeIdentitySources;
 
 /// User-Agent for the verification WebView; null means the
-/// platform default (WKWebView's own iPhone Safari identity).
+/// platform default (the system WebView's own identity).
 ///
-/// On Windows (WebView2/Chromium) and Android (Chromium
-/// WebView) the desktop-Chrome string above is coherent with
-/// the engine, and that flow is device-verified. On iOS the
-/// same string claims Windows Chrome while every other signal
-/// (WebKit build, navigator.platform, touch, TLS fingerprint)
-/// says iPhone — Cloudflare cross-checks the UA against those
-/// signals and its guidance for embedded WebViews is a
-/// consistent UA, ideally the default WebView one; the
-/// mismatch is exactly what makes an interactive challenge
-/// loop instead of completing. So the reported sources
-/// present WKWebView's native identity on iOS, consistently
-/// for the whole session (catalog, detail and playback
-/// resolve share the one controller, and the stream/session
-/// identity is harvested from navigator.userAgent).
+/// On Windows the desktop-Chrome string above is coherent:
+/// WebView2 is Chromium on Windows, and that flow is
+/// device-verified. On iOS and Android the same string claims
+/// Windows Chrome while every other signal (engine build,
+/// navigator.platform, touch, screen, TLS fingerprint) says
+/// iPhone / Android TV — Cloudflare cross-checks the UA
+/// against those signals and its guidance for embedded
+/// WebViews is a consistent UA, ideally the default WebView
+/// one; the mismatch is exactly what makes an interactive
+/// challenge fail/loop instead of completing. Presenting the
+/// WebView's native identity is the opposite of simulating
+/// Windows: no spoofed UA, the user still ticks the box
+/// personally, and the site still decides. Consistent for
+/// the whole session (catalog, detail and playback resolve
+/// share the one controller, and the stream/session identity
+/// is harvested from navigator.userAgent).
 String? verificationWebViewUserAgent({
   required String sourceId,
   required bool isIOS,
+  bool isAndroid = false,
 }) {
-  if (isIOS && verificationIosChallengeSources.contains(sourceId)) {
+  if ((isIOS || isAndroid) &&
+      verificationNativeIdentitySources.contains(sourceId)) {
     return null;
   }
   return humanVerificationUserAgent;

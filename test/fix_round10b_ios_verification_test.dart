@@ -2,16 +2,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/human_verification_browse.dart';
 import 'package:hgtv/human_verification.dart';
 
-// Chen 2026-12-23 (iOS, run 51188686346): javrate/xo
-// 安全驗證跳不過去 on iOS while the Windows flow is normal.
-// Two iOS-only differences stranded the human verification:
-// WKWebView consults the navigation delegate for subframes and
-// the https/http-only allowlist cancelled Turnstile's
+// Chen 2026-12-23 (iOS): javrate/xo 安全驗證跳不過去 while
+// the Windows flow is normal. Chen 2027-01-01 (Android TV,
+// #3215 log): ticked the box, 驗證失敗， challenge-cleared
+// then post-challenge-nav samePath=true still renderedWorks=0
+// for 40 polls, then the site re-challenged (rounds=2).
+// Two non-Windows differences strand the human verification:
+// the navigation delegate is consulted for subframes and the
+// https/http-only allowlist cancelled Turnstile's
 // about:srcdoc widget document (Windows has no delegate, so
 // nothing cancelled it), and the Windows-Chrome UA string is
-// incoherent with the iPhone WebKit engine presenting it.
+// incoherent with the iPhone/Android-TV engine presenting
+// it. Native identity is not simulating Windows.
 void main() {
-  group('iOS verification WebView identity', () {
+  group('non-Windows verification WebView identity', () {
     test('reported sources use the native WKWebView identity on iOS', () {
       for (final sourceId in ['javrate', 'xo']) {
         expect(
@@ -32,7 +36,30 @@ void main() {
       }
     });
 
-    test('non-iOS keeps the verified Chromium identity for all', () {
+    test('reported sources use native identity on Android too', () {
+      for (final sourceId in ['javrate', 'xo']) {
+        expect(
+          verificationWebViewUserAgent(
+            sourceId: sourceId,
+            isIOS: false,
+            isAndroid: true,
+          ),
+          isNull,
+          reason: sourceId,
+        );
+      }
+      // Jable keeps its exact UA on Android.
+      expect(
+        verificationWebViewUserAgent(
+          sourceId: 'jable',
+          isIOS: false,
+          isAndroid: true,
+        ),
+        humanVerificationUserAgent,
+      );
+    });
+
+    test('desktop (Windows) keeps the verified Chromium identity', () {
       for (final sourceId in ['javrate', 'xo', 'jable']) {
         expect(
           verificationWebViewUserAgent(sourceId: sourceId, isIOS: false),

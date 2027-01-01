@@ -15205,6 +15205,7 @@ class _HumanVerificationCatalogViewState
   // Post-verification listing navigation already tried this
   // entry (javrate/xo homepage stays workless after ticking).
   bool _postChallengeNavDone = false;
+  bool _srcdocDecisionLogged = false;
   // Consecutive entry polls stuck masked (page never ready /
   // extraction answering null): bounded, then the page is
   // revealed for the user instead of loading forever.
@@ -15871,20 +15872,34 @@ class _HumanVerificationCatalogViewState
     } else {
       _controller = WebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
-        // iOS javrate/xo: WKWebView's native identity
-        // (null), never the Windows-Chrome string the Chromium
-        // engines present coherently — see
-        // verificationWebViewUserAgent. Jable and all other
-        // sources/platforms keep the exact previous UA.
+        // javrate/xo on iOS/Android: the system WebView's
+        // native identity (null), never the Windows-Chrome
+        // string — see verificationWebViewUserAgent. Jable
+        // and all other sources keep the exact previous UA.
         ..setUserAgent(
           verificationWebViewUserAgent(
             sourceId: widget.sourceId,
             isIOS: Platform.isIOS,
+            isAndroid: Platform.isAndroid,
           ),
         )
         ..setNavigationDelegate(
           NavigationDelegate(
             onNavigationRequest: (request) {
+              // One diagnostic line per entry: did Turnstile's
+              // srcdoc subframe reach the delegate, and was it
+              // allowed? (javrate/xo Android TV 驗證失敗判別;
+              // shape only, no URL beyond the scheme name.)
+              if (request.url == 'about:srcdoc' &&
+                  !_srcdocDecisionLogged) {
+                _srcdocDecisionLogged = true;
+                DiaryService.add(
+                  '[VerifyCatalog] source=${widget.sourceId} '
+                  'stage=challenge-srcdoc '
+                  'mainFrame=${request.isMainFrame} '
+                  'allowed=${!request.isMainFrame && verificationNativeIdentitySources.contains(widget.sourceId)}',
+                );
+              }
               // Strict allowlist at all times, including during stream
               // resolution: ad redirects must never load or render.
               // Top level may load only the source host, the
@@ -15894,17 +15909,18 @@ class _HumanVerificationCatalogViewState
                     widget.config,
                     request.url,
                     authorizedEmbedHosts: _embedAuthorization.hosts,
-                    // WKWebView consults this delegate for
-                    // subframes; Turnstile's about:srcdoc widget
-                    // document must load or the human
-                    // verification can never complete on iOS
-                    // (javrate/xo, Chen 2026-12-23).
-                    // Subframe only, reported sources only —
-                    // Jable's answers are unchanged.
+                    // The delegate is consulted for subframes
+                    // on iOS and Android; Turnstile's
+                    // about:srcdoc widget document must load or
+                    // the human verification can never complete
+                    // (javrate/xo iOS 2026-12-23, Android TV
+                    // 2027-01-01: ticked, then 驗證失敗 with no
+                    // works rendered). Subframe only, reported
+                    // sources only — Jable unchanged.
                     allowChallengeSubframeDocuments:
-                        Platform.isIOS &&
+                        (Platform.isIOS || Platform.isAndroid) &&
                         !request.isMainFrame &&
-                        verificationIosChallengeSources.contains(
+                        verificationNativeIdentitySources.contains(
                           widget.sourceId,
                         ),
                   ) ||
@@ -18409,6 +18425,7 @@ class _HumanVerificationCatalogViewState
           verificationWebViewUserAgent(
             sourceId: widget.sourceId,
             isIOS: Platform.isIOS,
+            isAndroid: Platform.isAndroid,
           ) ??
           humanVerificationUserAgent;
       try {
