@@ -88,6 +88,16 @@ func TestKKYSDetailShapeFailover(t *testing.T) {
 			cacheGet: function () { return null; },
 			cacheSet: function () {},
 			fetch: function (req) {
+				if (mode === "apponly") {
+					return { status: 200, body: "<title>温馨提示</title>" +
+						"你访问的影视请下载安装手机APP观看" +
+						"页面将自动跳转,等待时间: 0" };
+				}
+				if (mode === "apponly-then-playable" &&
+					req.url.indexOf("kkys25") >= 0) {
+					return { status: 200, body: "<title>温馨提示</title>" +
+						"你访问的影视请下载安装手机APP观看" };
+				}
 				if (mode === "nolines") {
 					return { status: 200, body: "<title>片名</title>" +
 						'<div class="detail-desc">簡介</div>' };
@@ -118,6 +128,24 @@ func TestKKYSDetailShapeFailover(t *testing.T) {
 	_, err = vm.RunString(`detail("431957")`)
 	if err == nil || !strings.Contains(err.Error(), "尚無播放線路") {
 		t.Fatalf("no-lines detail error = %v, want 尚無播放線路", err)
+	}
+	// Official app-only redirect page on every domain (Chen
+	// 2027-01-01 kkys01 screenshot): report the restriction
+	// formally, never 找不到這部影片.
+	_, _ = vm.RunString(`mode = "apponly"`)
+	_, err = vm.RunString(`detail("396063")`)
+	if err == nil || !strings.Contains(err.Error(), "僅供手機 APP 觀看") {
+		t.Fatalf("app-only detail error = %v, want 僅供手機 APP 觀看", err)
+	}
+	// App-only on the first domain still tries the next domain,
+	// where a playable detail page wins.
+	_, _ = vm.RunString(`mode = "apponly-then-playable"`)
+	value, err = vm.RunString(`detail("396063").chapters.length`)
+	if err != nil {
+		t.Fatalf("app-only then playable detail: %v", err)
+	}
+	if value.ToInteger() != 1 {
+		t.Fatalf("chapters = %v, want 1 from next domain", value)
 	}
 }
 

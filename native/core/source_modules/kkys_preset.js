@@ -540,6 +540,7 @@ function detail(sourceId) {
   // from a page that is not this work at all.
   var html = "";
   var sawDetailPage = false;
+  var sawAppOnlyPage = false;
   var lastError = null;
   for (var di = 0; di < SITE_DOMAINS.length; di++) {
     try {
@@ -555,6 +556,15 @@ function detail(sourceId) {
       html = candidate;
       break;
     }
+    // Some works are officially app-only: the detail URL serves a
+    // download-the-mobile-app redirect notice instead of a detail
+    // page (Chen 2027-01-01, kkys01 detail screenshot). Keep trying
+    // the other approved domains for a playable page first; only
+    // when none has play lines report the official restriction,
+    // never 找不到這部影片 and never bypass it.
+    if (/下载安装手机\s*APP\s*观看|下載安裝手機\s*APP\s*觀看|请下载.*APP.*观看|請下載.*APP.*觀看/i.test(candidate)) {
+      sawAppOnlyPage = true;
+    }
     if (candidate.indexOf("detail-desc") >= 0 ||
         candidate.indexOf("detail-info-row") >= 0 ||
         candidate.indexOf("/vod1/") >= 0) {
@@ -562,6 +572,9 @@ function detail(sourceId) {
     }
   }
   if (!html) {
+    if (sawAppOnlyPage) {
+      throw new Error("可可影視官方僅供手機 APP 觀看，網頁無播放線路");
+    }
     if (sawDetailPage) {
       throw new Error("可可影視此作品尚無播放線路");
     }
