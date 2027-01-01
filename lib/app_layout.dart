@@ -426,11 +426,14 @@ class AppLayout extends InheritedWidget {
         _ => 168,
       };
 
-  /// Content column cap for 設定與備份 and its sub-pages. Pad/car
-  /// screens use most of the width instead of a phone-width column;
-  /// phone/TV keep 720.
+  /// Content column cap for 設定與備份 and its sub-pages. Pad/car,
+  /// TV and window screens use most of the width instead of a
+  /// phone-width column; phone keeps 720. Chen 2027-01-01: TV
+  /// settings layout matches tablet.
   static double contentMaxWidth(double width, FormFactor formFactor) =>
-      formFactor == FormFactor.pad || formFactor == FormFactor.window
+      formFactor == FormFactor.pad ||
+          formFactor == FormFactor.window ||
+          formFactor == FormFactor.television
       ? (width * 0.94).clamp(720.0, 1120.0).toDouble()
       : 720;
 

@@ -34,7 +34,8 @@ void main() {
     expect(AppLayout.contentMaxWidth(1280, FormFactor.pad), 1120);
     expect(AppLayout.contentMaxWidth(1000, FormFactor.pad), 940);
     expect(AppLayout.contentMaxWidth(390, FormFactor.phone), 720);
-    expect(AppLayout.contentMaxWidth(1920, FormFactor.television), 720);
+    expect(AppLayout.contentMaxWidth(1920, FormFactor.television), 1120);
+    expect(AppLayout.contentMaxWidth(1280, FormFactor.television), 1120);
   });
 
   testWidgets('car pad home: labels whole, touch targets >= 52', (
