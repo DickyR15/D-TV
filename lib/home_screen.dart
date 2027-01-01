@@ -123,6 +123,16 @@ bool _isTransientCatalogError(String message) {
     'http 502',
     'http 503',
     'http 504',
+    // 紅果 intermittent empty/cooldown answers when
+    // switching back (Chen 2027-01-01: 切回紅果目錄載入
+    // 失敗，點重試才正常）: bounded auto-retry instead of
+    // surfacing the failure for a manual tap.
+    'empty_response',
+    'empty response',
+    'http 444',
+    'http 429',
+    'http_444',
+    'http_429',
     '502',
     '503',
     '504',
@@ -1969,7 +1979,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     unawaited(saveUserChange(context, () => widget.store.refreshDrama(drama)));
   }
 
-
   /// 愛看機器人 cards state no episode count; the native enrich
   /// is zero-wait so category switches never stall, but proven
   /// counts previously only healed on a later re-read, leaving
@@ -1979,7 +1988,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _scheduleIkanbotEpisodeCounts(List<Drama> items) {
     final pending = <String, Drama>{};
     for (final item in items) {
-      if (item.source != 'ikanbot' || item.episodes > 0 ||
+      if (item.source != 'ikanbot' ||
+          item.episodes > 0 ||
           item.sourceId.isEmpty ||
           _ikanbotCountRequested.contains(item.sourceId)) {
         continue;
@@ -2133,6 +2143,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           onProgress: (result) => accept(result, partial: true),
         );
         if (result.items.isNotEmpty) _catalogEverLoaded = true;
+        // Empty catalog carrying a warning (紅果切回時暫時性
+        // 空回應）: retry boundedly behind the loading state
+        // instead of painting 目錄載入失敗/重試 for a manual
+        // tap that then succeeds (Chen 2027-01-01).
+        if (result.items.isEmpty &&
+            result.warning.isNotEmpty &&
+            !more &&
+            !cacheOnly &&
+            _items.isEmpty &&
+            attempt < 2) {
+          DiaryService.add(
+            '[Catalog] load_retry attempt=${attempt + 1} '
+            'empty-warning group=${group.id}',
+          );
+          await Future<void>.delayed(
+            Duration(milliseconds: attempt == 0 ? 1500 : 3000),
+          );
+          if (!mounted || generation != _generation) return;
+          continue;
+        }
         accept(result);
         return;
       } catch (error) {

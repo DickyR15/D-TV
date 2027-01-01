@@ -4413,9 +4413,10 @@ void main() {
       expect(inPage, contains('clicked-load-more'));
       expect(inPage, contains('__dtvPagerResult'));
       expect(inPage, contains("'3'"));
+      // Jable sparse page still offers load-more (2027-01-01).
       expect(
         verificationHasMore(humanVerificationConfigs['jable']!, 12, ''),
-        isFalse,
+        isTrue,
       );
       expect(verificationHasMore(xo, 0, 'https://xojav.tv/2/'), isTrue);
     });

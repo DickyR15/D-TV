@@ -997,8 +997,7 @@ bool verificationCatalogStuckReveal({
   required int limit,
   required int itemCount,
   required bool challengeNow,
-}) =>
-    !challengeNow && itemCount < 3 && loadingPolls >= limit;
+}) => !challengeNow && itemCount < 3 && loadingPolls >= limit;
 
 /// Post-verification empty wait (javrate/xo Android TV, Chen
 /// 2027-01-01, third round): the log shows the tick-box
@@ -1018,8 +1017,8 @@ const verificationChallengeRoundLimit = 3;
 
 int verificationCatalogEmptyPollLimitFor({required bool challengeSeen}) =>
     challengeSeen
-        ? verificationPostChallengeEmptyPollLimit
-        : verificationCatalogEmptyPollLimit;
+    ? verificationPostChallengeEmptyPollLimit
+    : verificationCatalogEmptyPollLimit;
 
 bool verificationSeedReloadAllowed({
   required bool challengeSeen,
@@ -3839,6 +3838,19 @@ bool verificationSparseCatalogWait({
   required int previousCount,
   required int attempt,
 }) {
+  // A category switch whose first matched extraction reads
+  // only a handful of cards (Jable 5/7 of a 24-card page,
+  // Chen 2027-01-01 Android TV log) is a still-rendering
+  // grid, not a finished small category: accepting it froze
+  // hasMore=false and scrolling could not continue until a
+  // manual refresh re-extracted the full page. While the
+  // previous listing was fuller, keep polling a bounded few
+  // matched rounds (scroll wakes the lazy grid) on EVERY
+  // verification source; a genuinely small category still
+  // enters after the bound.
+  if (itemCount >= 3 && itemCount < 12 && previousCount >= 12) {
+    return attempt < 4;
+  }
   if (itemCount >= 3) return false;
   if (!const {
     'huaduys',
@@ -3888,20 +3900,14 @@ bool verificationHasMore(
   // the catalog with 載入更多 never offered. A non-empty page
   // always offers it; the pager/exhausted attempt proves
   // the end, exactly as for xo/javrate/huaduys.
-  if (const {
-    'xo',
-    'javrate',
-    'huaduys',
-    'getav',
-    '5lxtv',
-  }.contains(config.sourceId)) {
-    return itemCount > 0;
-  }
-  // 8, not 20: a short first page (small category grid) must not
-  // end the catalog before 載入更多 is even offered; exhausting
-  // every candidate shape is what proves the end.
-  final threshold = config.sourceId == 'ppnix' ? 8 : 20;
-  return itemCount >= threshold;
+  // Every verification source (Chen 2027-01-01: Jable sparse
+  // category page read 5 cards, next link missed, hasMore
+  // froze false and scrolling stopped until manual refresh):
+  // a non-empty page always offers 載入更多； only the site's
+  // own pager (verificationPagerExhausted, checked by the
+  // caller) or an exhausted load-more attempt proves the
+  // end. A short complete catalog costs one extra load.
+  return itemCount > 0;
 }
 
 /// The site's own pager proves there is no next page: at least
@@ -7302,9 +7308,12 @@ bool verificationGetavPosterWait({
     sourceId == 'getav' &&
     itemCount >= 3 &&
     withCover * 20 < itemCount * 19 &&
-    // One bounded poll only: catalog first, posters fill in
-    // (Chen 2027-01-01 GetAV speed).
-    waits < 1;
+    // Mostly-coverless page (5/40 on a category switch, Chen
+    // 2027-01-01 log): the RSC posters land about a second
+    // later; accepting at once painted title cards. Wait a
+    // bounded few polls then; a nearly-covered page still
+    // enters after one poll (catalog first).
+    waits < (withCover * 2 < itemCount ? 4 : 1);
 
 /// Identity of one extracted catalog page for stability
 /// judging: every work address plus how many carry a poster,
@@ -15193,6 +15202,9 @@ class _HumanVerificationCatalogViewState
   // rule in verificationSeedReloadAllowed.
   bool _challengeSeenThisEntry = false;
   int _challengeRounds = 0;
+  // Post-verification listing navigation already tried this
+  // entry (javrate/xo homepage stays workless after ticking).
+  bool _postChallengeNavDone = false;
   // Consecutive entry polls stuck masked (page never ready /
   // extraction answering null): bounded, then the page is
   // revealed for the user instead of loading forever.
@@ -17357,11 +17369,6 @@ class _HumanVerificationCatalogViewState
     int page,
   ) {
     if (next.isNotEmpty) return true;
-    // Jable pagination is device-verified; do not change its
-    // end判定.
-    if (widget.sourceId == 'jable') {
-      return verificationHasMore(widget.config, itemCount, next);
-    }
     final rows = data?['pages'];
     final currentUrl = '${data?['url'] ?? ''}';
     if (rows is List &&
@@ -18836,13 +18843,22 @@ class _HumanVerificationCatalogViewState
         }.contains(widget.sourceId) &&
         items.length < 3 &&
         _catalogEmptyPolls < 8;
-    if (sparseHuaduys && !challengeNow) {
+    // Never scroll the page while a verification box is (or
+    // was this entry) revealed: the wake scroll moved the
+    // tick-box under Chen's cursor (框框上跳一格又跳下來，
+    // 2027-01-01 Android TV javrate/xo).
+    if (sparseHuaduys &&
+        !challengeNow &&
+        !_challengeSeenThisEntry &&
+        !_showWebView) {
       unawaited(_scrollCatalogForLazy());
     }
     // A shell page whose grid never rendered (javrate first
     // entry raw=0 for 60 polls, Chen 2026-12-31) may need a
     // later scroll wake too, not only the first sparse polls.
     if (!challengeNow &&
+        !_challengeSeenThisEntry &&
+        !_showWebView &&
         items.isEmpty &&
         _catalogEmptyPolls > 0 &&
         _catalogEmptyPolls % 8 == 0) {
@@ -18976,6 +18992,35 @@ class _HumanVerificationCatalogViewState
           return;
         }
         if (_challengeSeenThisEntry) {
+          // Ticking the embedded box on the homepage does not
+          // navigate anywhere, and the homepage itself yields
+          // no readable works on Android TV (xo/javrate log
+          // 2027-01-01: challenge-cleared, then
+          // post-challenge-empty renderedWorks=0 for 200
+          // polls on path=/). Once, after a short grace for
+          // the site's own redirect, load the selected
+          // category listing with the now-verified session
+          // instead of waiting on the workless homepage.
+          if (!_postChallengeNavDone && _catalogEmptyPolls >= 8) {
+            final listing = _selectedListingUrl();
+            final listingPath = Uri.tryParse(listing)?.path ?? '';
+            if (listingPath.isNotEmpty &&
+                listingPath != (Uri.tryParse(pageUrl)?.path ?? '')) {
+              _postChallengeNavDone = true;
+              _catalogEmptyPolls = 0;
+              DiaryService.add(
+                '[VerifyCatalog] source=${widget.sourceId} '
+                'stage=post-challenge-nav path=$listingPath',
+              );
+              setState(() {
+                _showWebView = true;
+                _status = '驗證已完成，正在載入目錄…';
+              });
+              await _loadUrl(listing);
+              return;
+            }
+            _postChallengeNavDone = true;
+          }
           // Post-verification wait: keep the page revealed so
           // Chen sees the actual state (and can tick again if
           // the box returns) instead of a masked loading
@@ -19066,6 +19111,7 @@ class _HumanVerificationCatalogViewState
     _challengeClearPolls = 0;
     _challengeSeenThisEntry = false;
     _challengeRounds = 0;
+    _postChallengeNavDone = false;
     _catalogLoadingPolls = 0;
     _catalogStuckRevealed = false;
     unawaited(HumanVerificationStore.saveVerifiedAt(widget.sourceId));
@@ -19124,6 +19170,104 @@ class _HumanVerificationCatalogViewState
     unawaited(_fetchPpnixFiltersOnce());
   }
 
+  /// Category/search/refresh starts at the top: the grid
+  /// scroll offset previously survived the switch, so a
+  /// deep-scrolled old category left the new listing pinned
+  /// at its bottom with no scroll event left to trigger
+  /// 載入更多 (Chen 2027-01-01 Android TV Jable/GetAV:
+  /// 切換分類要手動重新整理才能繼續往下滑）. General sources
+  /// already jumpTo(0) on switch; verification catalogs now
+  /// match, every source.
+  void _resetGridScroll() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _gridScroll.hasClients) {
+        _gridScroll.jumpTo(0);
+      }
+    });
+  }
+
+  /// A short accepted page may not fill the viewport, so no
+  /// scroll event ever fires to trigger 載入更多 and the
+  /// catalog looks finished/stuck. After accepting, if the
+  /// grid bottom is already within prefetch distance and
+  /// more pages exist, load the next page automatically.
+  void _maybeAutoLoadMore() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _busy || _loadingMore || !_hasMore) return;
+      if (!_gridScroll.hasClients) return;
+      if (_gridScroll.position.extentAfter < 1400) {
+        unawaited(_loadMore());
+      }
+    });
+  }
+
+  /// Posters still missing on an accepted page (GetAV
+  /// category switch accepted at covers=5/40, Chen
+  /// 2027-01-01 log) painted title cards while the RSC
+  /// posters landed a second later. Re-extract in the
+  /// background a bounded few polls and merge cover bytes/
+  /// addresses by work URL into the same listing; a newer
+  /// navigation (generation change) abandons the merge.
+  void _scheduleCoverBackfill(int generation) {
+    if (widget.sourceId != 'getav') return;
+    final missing = _cards
+        .where((c) => c.cover.isEmpty && c.coverData.isEmpty)
+        .length;
+    if (missing == 0) return;
+    unawaited(() async {
+      for (var poll = 0; poll < 8; poll++) {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        if (!mounted || generation != _catalogNavGeneration || _busy) {
+          return;
+        }
+        final data = await _extract(_extractCardsJs);
+        if (!mounted || generation != _catalogNavGeneration || _busy) {
+          return;
+        }
+        if (data == null || data['challenge'] == true) return;
+        final fresh = _cardsFromExtraction(data);
+        final byUrl = {for (final c in fresh) c.url: c};
+        var merged = 0;
+        final next = <VerificationCard>[];
+        for (final card in _cards) {
+          final f = byUrl[card.url];
+          if (f != null &&
+              (card.cover.isEmpty && f.cover.isNotEmpty ||
+                  card.coverData.isEmpty && f.coverData.isNotEmpty)) {
+            merged++;
+            next.add(
+              VerificationCard(
+                card.title,
+                card.url,
+                card.cover.isNotEmpty ? card.cover : f.cover,
+                duration: card.duration,
+                coverCandidates: card.coverCandidates.isNotEmpty
+                    ? card.coverCandidates
+                    : f.coverCandidates,
+                episodes: card.episodes,
+                coverData: card.coverData.isNotEmpty
+                    ? card.coverData
+                    : f.coverData,
+                coverDataSrc: card.coverDataSrc.isNotEmpty
+                    ? card.coverDataSrc
+                    : f.coverDataSrc,
+              ),
+            );
+          } else {
+            next.add(card);
+          }
+        }
+        if (merged > 0 && mounted) {
+          setState(() => _cards = next);
+        }
+        final stillMissing = next
+            .where((c) => c.cover.isEmpty && c.coverData.isEmpty)
+            .length;
+        if (stillMissing == 0) return;
+      }
+    }());
+  }
+
   Future<void> _navigateAndExtract(
     String url,
     String label, {
@@ -19164,15 +19308,14 @@ class _HumanVerificationCatalogViewState
       _status = label;
       // The previous listing's posters must not sit under the
       // new chip while it loads （舊圖冒充新目錄， GetAV #2986,
-      // generalized 2026-12-22); clear the grid now. The
-      // previousCards snapshot above still restores the old
-      // listing whole, with a formal status, if this load
-      // definitively fails — never a splice of old posters
-      // under new titles. Jable keeps its verified
-      // keep-on-screen behavior.
-      if (widget.sourceId != 'jable') {
-        _cards = const [];
-      }
+      // generalized 2026-12-22); clear the grid now, Jable
+      // included (Chen 2027-01-01 Android TV: 切換分類殘留
+      // 舊快取，要手動重新整理才能往下滑）. The previousCards
+      // snapshot above still restores the old listing whole,
+      // with a formal status, if this load definitively
+      // fails — never a splice of old posters under new
+      // titles.
+      _cards = const [];
       // 切分類/搜尋/重新整理： pagination state resets with the
       // listing, immediately — a failed or slow category load
       // must never leave the previous category's page/next link
@@ -19187,6 +19330,9 @@ class _HumanVerificationCatalogViewState
       _loadMoreInfo = '';
       _preferredPageShape = '';
     });
+    _resetGridScroll();
+    var sparseMatchedPolls = 0;
+    var navPosterWaits = 0;
     var huaduysSignature = '';
     var huaduysStablePolls = 0;
     var huaduysReloads = 0;
@@ -19330,9 +19476,13 @@ class _HumanVerificationCatalogViewState
               sourceId: widget.sourceId,
               itemCount: items.length,
               previousCount: previousCards.length,
-              attempt: attempt,
+              // Matched polls only: attempts burned while the
+              // target page was still loading must not eat
+              // the sparse-render budget (slow Android TV).
+              attempt: sparseMatchedPolls,
             )) {
-          if (attempt >= 2) unawaited(_scrollCatalogForLazy());
+          sparseMatchedPolls++;
+          if (sparseMatchedPolls >= 2) unawaited(_scrollCatalogForLazy());
           continue;
         }
         if (!isSearchListing &&
@@ -19435,15 +19585,15 @@ class _HumanVerificationCatalogViewState
         // whose cards landed before their RSC localImg posters
         // polls a bounded few more rounds instead of freezing
         // coverless; attempt bound guarantees entry regardless.
-        if (attempt < 8 &&
-            verificationGetavPosterWait(
-              sourceId: widget.sourceId,
-              itemCount: items.length,
-              withCover: items
-                  .where((c) => c.cover.isNotEmpty || c.coverData.isNotEmpty)
-                  .length,
-              waits: attempt,
-            )) {
+        if (verificationGetavPosterWait(
+          sourceId: widget.sourceId,
+          itemCount: items.length,
+          withCover: items
+              .where((c) => c.cover.isNotEmpty || c.coverData.isNotEmpty)
+              .length,
+          waits: navPosterWaits,
+        )) {
+          navPosterWaits++;
           unawaited(_scrollCatalogForLazy());
           continue;
         }
@@ -19513,6 +19663,9 @@ class _HumanVerificationCatalogViewState
           _notifyCatalogEntered();
           unawaited(_fetchSiteCategoriesOnce());
           unawaited(_fetchPpnixFiltersOnce());
+          _resetGridScroll();
+          _maybeAutoLoadMore();
+          _scheduleCoverBackfill(generation);
         }
         return;
       }
@@ -23478,73 +23631,81 @@ class _HumanVerificationCatalogViewState
         if (showStatus)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-            child: Row(
-              children: [
-                if (_busy || (!_verified && !_catalogEntryFailed)) ...[
-                  const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+            // Fixed minimum height: status text length changes
+            // between polls must not shift the WebView (and
+            // the verification tick-box in it) up/down a row
+            // (Chen 2027-01-01 Android TV javrate/xo).
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 44),
+              child: Row(
+                children: [
+                  if (_busy || (!_verified && !_catalogEntryFailed)) ...[
+                    const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 10),
+                  ],
+                  Expanded(
+                    child: Text(
+                      AppLayout.isTelevision(context) && _pointerActive
+                          ? '$_status\n${widget.sourceId == 'huaduys' ? (_pointerGrabbed ? '電視操作：方向鍵拖曳對齊拼圖，放開時再按一次 OK（返回鍵取消）' : '電視操作：方向鍵移動指標，移到滑桿把手按 OK 抓取，再用方向鍵拖曳（選單鍵切換滑鼠模式）') : '電視操作：方向鍵移動指標，OK 點選驗證框（滑到頂端按上到開關，選單鍵切換，返回鍵離開）'}'
+                          : _status,
+                    ),
                   ),
-                  const SizedBox(width: 10),
+                  // Never trap the user in the bounded wait with no
+                  // action (Chen 2026-12-21: page loaded,
+                  // 讀不到作品，無法跳過）: reload is always offered
+                  // while entry is pending, not only after failure.
+                  if (AppLayout.isTelevision(context) && _pageLoaded)
+                    TextButton.icon(
+                      key: const ValueKey('verification-mouse-mode-toggle'),
+                      focusNode: _mouseToggleFocus,
+                      onPressed: _toggleMouseMode,
+                      icon: const Icon(Icons.mouse_rounded, size: 18),
+                      label: Text(_pointerActive ? '滑鼠模式：開' : '滑鼠模式'),
+                    ),
+                  if (!_verified && !_catalogEntryFailed && _pageLoaded)
+                    TextButton(
+                      key: const ValueKey('verification-entry-reload'),
+                      onPressed: () {
+                        setState(() {
+                          _catalogEmptyPolls = 0;
+                          _detailEmptyPolls = 0;
+                          _detailHijackReloads = 0;
+                          _status = widget.initialDetailDrama != null
+                              ? '重新載入詳情…'
+                              : '重新載入目錄…';
+                        });
+                        unawaited(_loadUrl(_initialLoadUrl));
+                      },
+                      child: const Text('重新載入'),
+                    ),
+                  if (_catalogEntryFailed)
+                    TextButton(
+                      key: const ValueKey('verification-entry-retry'),
+                      onPressed: () {
+                        setState(() {
+                          _catalogEntryFailed = false;
+                          _catalogEmptyPolls = 0;
+                          _challengeSeenThisEntry = false;
+                          _challengeRounds = 0;
+                          _postChallengeNavDone = false;
+                          _challengeLatched = false;
+                          _detailEmptyPolls = 0;
+                          _detailHijackReloads = 0;
+                          _resetMirrorRotation();
+                          _status = widget.initialDetailDrama != null
+                              ? '重新載入詳情…'
+                              : '重新載入目錄…';
+                        });
+                        unawaited(_loadUrl(_initialLoadUrl));
+                      },
+                      child: const Text('重試'),
+                    ),
                 ],
-                Expanded(
-                  child: Text(
-                    AppLayout.isTelevision(context) && _pointerActive
-                        ? '$_status\n${widget.sourceId == 'huaduys' ? (_pointerGrabbed ? '電視操作：方向鍵拖曳對齊拼圖，放開時再按一次 OK（返回鍵取消）' : '電視操作：方向鍵移動指標，移到滑桿把手按 OK 抓取，再用方向鍵拖曳（選單鍵切換滑鼠模式）') : '電視操作：方向鍵移動指標，OK 點選驗證框（滑到頂端按上到開關，選單鍵切換，返回鍵離開）'}'
-                        : _status,
-                  ),
-                ),
-                // Never trap the user in the bounded wait with no
-                // action (Chen 2026-12-21: page loaded,
-                // 讀不到作品，無法跳過）: reload is always offered
-                // while entry is pending, not only after failure.
-                if (AppLayout.isTelevision(context) && _pageLoaded)
-                  TextButton.icon(
-                    key: const ValueKey('verification-mouse-mode-toggle'),
-                    focusNode: _mouseToggleFocus,
-                    onPressed: _toggleMouseMode,
-                    icon: const Icon(Icons.mouse_rounded, size: 18),
-                    label: Text(_pointerActive ? '滑鼠模式：開' : '滑鼠模式'),
-                  ),
-                if (!_verified && !_catalogEntryFailed && _pageLoaded)
-                  TextButton(
-                    key: const ValueKey('verification-entry-reload'),
-                    onPressed: () {
-                      setState(() {
-                        _catalogEmptyPolls = 0;
-                        _detailEmptyPolls = 0;
-                        _detailHijackReloads = 0;
-                        _status = widget.initialDetailDrama != null
-                            ? '重新載入詳情…'
-                            : '重新載入目錄…';
-                      });
-                      unawaited(_loadUrl(_initialLoadUrl));
-                    },
-                    child: const Text('重新載入'),
-                  ),
-                if (_catalogEntryFailed)
-                  TextButton(
-                    key: const ValueKey('verification-entry-retry'),
-                    onPressed: () {
-                      setState(() {
-                        _catalogEntryFailed = false;
-                        _catalogEmptyPolls = 0;
-                        _challengeSeenThisEntry = false;
-                        _challengeRounds = 0;
-                        _challengeLatched = false;
-                        _detailEmptyPolls = 0;
-                        _detailHijackReloads = 0;
-                        _resetMirrorRotation();
-                        _status = widget.initialDetailDrama != null
-                            ? '重新載入詳情…'
-                            : '重新載入目錄…';
-                      });
-                      unawaited(_loadUrl(_initialLoadUrl));
-                    },
-                    child: const Text('重試'),
-                  ),
-              ],
+              ),
             ),
           ),
         if (_verified &&

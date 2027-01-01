@@ -232,7 +232,7 @@ void main() {
   });
 
   group('getav wait bounds (speed)', () {
-    test('poster wait ends after 1 poll (catalog first)', () {
+    test('mostly-coverless poster wait is bounded at 4 polls', () {
       expect(
         verificationGetavPosterWait(
           sourceId: 'getav',
@@ -247,7 +247,7 @@ void main() {
           sourceId: 'getav',
           itemCount: 12,
           withCover: 2,
-          waits: 1,
+          waits: 4,
         ),
         isFalse,
       );
@@ -813,10 +813,7 @@ void main() {
   });
 
   test('ad badge prefix is deleted from card titles', () {
-    expect(
-      verificationCleanCardTitle('[廣告] MDX-082 戰女無雙'),
-      'MDX-082 戰女無雙',
-    );
+    expect(verificationCleanCardTitle('[廣告] MDX-082 戰女無雙'), 'MDX-082 戰女無雙');
     expect(verificationCleanCardTitle('【廣告】ABC-123 作品'), 'ABC-123 作品');
     expect(verificationCleanCardTitle('［广告］ABC-123 作品'), 'ABC-123 作品');
     expect(verificationCleanCardTitle('（廣告）ABC-123 作品'), 'ABC-123 作品');
@@ -909,5 +906,84 @@ void main() {
       ),
       isFalse,
     );
+  });
+
+  group('category switch residue (Chen 2027-01-01 Android TV)', () {
+    test('sparse matched page waits bounded polls on every source', () {
+      // Jable read 5/7 of a 24-card page and froze hasMore.
+      for (final source in ['jable', 'getav', 'xo', 'ppnix', 'xykk']) {
+        expect(
+          verificationSparseCatalogWait(
+            sourceId: source,
+            itemCount: 5,
+            previousCount: 24,
+            attempt: 0,
+          ),
+          isTrue,
+          reason: source,
+        );
+        expect(
+          verificationSparseCatalogWait(
+            sourceId: source,
+            itemCount: 5,
+            previousCount: 24,
+            attempt: 4,
+          ),
+          isFalse,
+          reason: source,
+        );
+      }
+      // Full page / genuinely small previous listing: no wait.
+      expect(
+        verificationSparseCatalogWait(
+          sourceId: 'jable',
+          itemCount: 24,
+          previousCount: 24,
+          attempt: 0,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationSparseCatalogWait(
+          sourceId: 'jable',
+          itemCount: 5,
+          previousCount: 5,
+          attempt: 0,
+        ),
+        isFalse,
+      );
+    });
+
+    test('mostly-coverless GetAV page waits for posters, bounded', () {
+      // Category switch accepted at covers=5/40 painted
+      // title cards; posters land about a second later.
+      expect(
+        verificationGetavPosterWait(
+          sourceId: 'getav',
+          itemCount: 40,
+          withCover: 5,
+          waits: 0,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationGetavPosterWait(
+          sourceId: 'getav',
+          itemCount: 40,
+          withCover: 5,
+          waits: 4,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationGetavPosterWait(
+          sourceId: 'getav',
+          itemCount: 40,
+          withCover: 40,
+          waits: 0,
+        ),
+        isFalse,
+      );
+    });
   });
 }

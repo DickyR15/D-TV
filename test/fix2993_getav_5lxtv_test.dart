@@ -18,10 +18,10 @@ void main() {
       expect(verificationHasMore(getav, 0, ''), isFalse);
       expect(verificationHasMore(lx, 12, ''), isTrue);
       expect(verificationHasMore(lx, 0, ''), isFalse);
-      // Jable keeps its verified threshold.
+      // Jable sparse page still offers load-more (2027-01-01).
       expect(
         verificationHasMore(humanVerificationConfigs['jable']!, 12, ''),
-        isFalse,
+        isTrue,
       );
     });
 
