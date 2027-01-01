@@ -19004,13 +19004,25 @@ class _HumanVerificationCatalogViewState
           if (!_postChallengeNavDone && _catalogEmptyPolls >= 8) {
             final listing = _selectedListingUrl();
             final listingPath = Uri.tryParse(listing)?.path ?? '';
-            if (listingPath.isNotEmpty &&
-                listingPath != (Uri.tryParse(pageUrl)?.path ?? '')) {
+            if (listingPath.isNotEmpty) {
+              // javrate/xo seed categories all point at the
+              // homepage itself, so listingPath == pagePath
+              // and the old different-path guard silently
+              // skipped the navigation: the cleared page sat
+              // workless on / until the site re-challenged
+              // (Chen 2027-01-01 log: challenge-cleared,
+              // post-challenge-empty polls=40 path=/, then
+              // rounds=2 — 打勾驗證失敗）. Reloading the same
+              // listing once, after the tick cleared and a
+              // grace wait, lets the verified session render
+              // the works; it is not the old pre-tick seed
+              // reload that brushed the tick-box away.
               _postChallengeNavDone = true;
               _catalogEmptyPolls = 0;
               DiaryService.add(
                 '[VerifyCatalog] source=${widget.sourceId} '
-                'stage=post-challenge-nav path=$listingPath',
+                'stage=post-challenge-nav path=$listingPath '
+                'samePath=${listingPath == (Uri.tryParse(pageUrl)?.path ?? '')}',
               );
               setState(() {
                 _showWebView = true;
@@ -23919,6 +23931,185 @@ class _HumanVerificationCatalogViewState
                                   : 24.0;
                               final gridWidth =
                                   gridConstraints.maxWidth - 2 * padding;
+                              Widget tile(
+                                int index, {
+                                FocusNode? focusNode,
+                                VoidCallback? onFocus,
+                              }) {
+                                final card = _cards[index];
+                                return DramaTile(
+                                  key: ValueKey(card.url),
+                                  // A count a detail page already
+                                  // proved heals the card at build
+                                  // time, so re-extraction cannot
+                                  // drop the badge back to unknown
+                                  // (ppnix/5lxtv; other sources pass
+                                  // through).
+                                  drama: verificationCardDrama(
+                                    widget.config,
+                                    verificationCardWithProvenEpisodeCount(
+                                      widget.config,
+                                      card,
+                                      widget.repository.catalogUpdates,
+                                    ),
+                                  ),
+                                  repository: widget.repository,
+                                  subtitle: widget.config.name,
+                                  focusNode: focusNode,
+                                  onFocus: onFocus,
+                                  onTap: () => unawaited(_openDetail(card)),
+                                );
+                              }
+
+                              final footer = Padding(
+                                padding: const EdgeInsets.only(bottom: 24),
+                                child: Center(
+                                  child: _loadingMore
+                                      ? Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            const SizedBox(
+                                              width: 18,
+                                              height: 18,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 10),
+                                            Text(
+                                              _loadMoreInfo.isNotEmpty
+                                                  ? _loadMoreInfo
+                                                  : '載入更多…',
+                                            ),
+                                          ],
+                                        )
+                                      : _busy
+                                      ? const Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            SizedBox(
+                                              width: 18,
+                                              height: 18,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                              ),
+                                            ),
+                                            SizedBox(width: 10),
+                                            Text('載入中…'),
+                                          ],
+                                        )
+                                      : _hasMore
+                                      ? Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (_loadMoreInfo.isNotEmpty) ...[
+                                              Text(
+                                                _loadMoreInfo,
+                                                style: TextStyle(
+                                                  color: Theme.of(context)
+                                                      .colorScheme
+                                                      .onSurfaceVariant,
+                                                  fontSize: 12,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 8),
+                                            ],
+                                            if (_loadMoreError.isNotEmpty) ...[
+                                              Text(
+                                                _loadMoreError,
+                                                style: TextStyle(
+                                                  color: Theme.of(
+                                                    context,
+                                                  ).colorScheme.error,
+                                                  fontSize: 12,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 8),
+                                            ],
+                                            OutlinedButton.icon(
+                                              key: const ValueKey(
+                                                'verification-load-more',
+                                              ),
+                                              onPressed: () =>
+                                                  unawaited(_loadMore()),
+                                              icon: const Icon(
+                                                Icons.expand_more_rounded,
+                                              ),
+                                              label: const Text('載入更多'),
+                                            ),
+                                          ],
+                                        )
+                                      : Text(
+                                          _loadMoreInfo.isNotEmpty
+                                              ? '已經看到這裡的全部劇集（$_loadMoreInfo）'
+                                              : '已經看到這裡的全部劇集',
+                                          style: TextStyle(
+                                            color: Theme.of(
+                                              context,
+                                            ).colorScheme.onSurfaceVariant,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                ),
+                              );
+                              if (AppLayout.isTelevision(context)) {
+                                // TV: explicit RemoteGrid focus like
+                                // every general-source catalog. The
+                                // plain lazy SliverGrid relied on
+                                // geometry traversal, which cannot
+                                // reach unbuilt rows below the
+                                // viewport: D-pad down froze on the
+                                // last built row (GetAV Android TV,
+                                // Chen 2027-01-01: 上下選擇海報會
+                                // 停住，類似死當，只能按返回）.
+                                // RemoteGrid owns nodes by card key,
+                                // so load-more appends and cover
+                                // backfill merges keep focus; the
+                                // key resets focus state per
+                                // category/search switch.
+                                final columns = posterColumnsForWidth(
+                                  FormFactor.television,
+                                  gridConstraints.maxWidth,
+                                );
+                                final tileWidth =
+                                    (gridWidth - (columns - 1) * 20) / columns;
+                                final seen = <String>{};
+                                final itemKeys = <String>[
+                                  for (var i = 0; i < _cards.length; i++)
+                                    seen.add(_cards[i].url)
+                                        ? _cards[i].url
+                                        : '${_cards[i].url}#$i',
+                                ];
+                                return RemoteGrid(
+                                  key: ValueKey(
+                                    'verify-tv-grid-${widget.sourceId}-'
+                                    '$_selectedCategory-$_searchQuery',
+                                  ),
+                                  itemKeys: itemKeys,
+                                  columns: columns,
+                                  itemExtent:
+                                      DramaTile.extentFor(
+                                        context,
+                                        tileWidth - 8,
+                                      ) +
+                                      8,
+                                  spacing: 20,
+                                  padding: EdgeInsets.fromLTRB(
+                                    padding,
+                                    0,
+                                    padding,
+                                    16,
+                                  ),
+                                  controller: _gridScroll,
+                                  footer: footer,
+                                  itemBuilder: (_, index, node, onFocus) =>
+                                      tile(
+                                        index,
+                                        focusNode: node,
+                                        onFocus: onFocus,
+                                      ),
+                                );
+                              }
                               return CustomScrollView(
                                 controller: _gridScroll,
                                 physics: const AlwaysScrollableScrollPhysics(),
@@ -23936,135 +24127,13 @@ class _HumanVerificationCatalogViewState
                                         gridWidth,
                                         columnWidth: gridConstraints.maxWidth,
                                       ),
-                                      delegate: SliverChildBuilderDelegate((
-                                        context,
-                                        index,
-                                      ) {
-                                        final card = _cards[index];
-                                        return DramaTile(
-                                          key: ValueKey(card.url),
-                                          // A count a detail page
-                                          // already proved heals the
-                                          // card at build time, so
-                                          // re-extraction (category
-                                          // switch, source switch
-                                          // away/back rebuilding this
-                                          // view) cannot drop the
-                                          // badge back to unknown
-                                          // (ppnix/5lxtv; other
-                                          // sources pass through).
-                                          drama: verificationCardDrama(
-                                            widget.config,
-                                            verificationCardWithProvenEpisodeCount(
-                                              widget.config,
-                                              card,
-                                              widget.repository.catalogUpdates,
-                                            ),
-                                          ),
-                                          repository: widget.repository,
-                                          subtitle: widget.config.name,
-                                          onTap: () =>
-                                              unawaited(_openDetail(card)),
-                                        );
-                                      }, childCount: _cards.length),
-                                    ),
-                                  ),
-                                  SliverToBoxAdapter(
-                                    child: Padding(
-                                      padding: const EdgeInsets.only(
-                                        bottom: 24,
-                                      ),
-                                      child: Center(
-                                        child: _loadingMore
-                                            ? Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  const SizedBox(
-                                                    width: 18,
-                                                    height: 18,
-                                                    child:
-                                                        CircularProgressIndicator(
-                                                          strokeWidth: 2,
-                                                        ),
-                                                  ),
-                                                  const SizedBox(width: 10),
-                                                  Text(
-                                                    _loadMoreInfo.isNotEmpty
-                                                        ? _loadMoreInfo
-                                                        : '載入更多…',
-                                                  ),
-                                                ],
-                                              )
-                                            : _busy
-                                            ? const Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  SizedBox(
-                                                    width: 18,
-                                                    height: 18,
-                                                    child:
-                                                        CircularProgressIndicator(
-                                                          strokeWidth: 2,
-                                                        ),
-                                                  ),
-                                                  SizedBox(width: 10),
-                                                  Text('載入中…'),
-                                                ],
-                                              )
-                                            : _hasMore
-                                            ? Column(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  if (_loadMoreInfo
-                                                      .isNotEmpty) ...[
-                                                    Text(
-                                                      _loadMoreInfo,
-                                                      style: TextStyle(
-                                                        color: Theme.of(context)
-                                                            .colorScheme
-                                                            .onSurfaceVariant,
-                                                        fontSize: 12,
-                                                      ),
-                                                    ),
-                                                    const SizedBox(height: 8),
-                                                  ],
-                                                  if (_loadMoreError
-                                                      .isNotEmpty) ...[
-                                                    Text(
-                                                      _loadMoreError,
-                                                      style: TextStyle(
-                                                        color: Theme.of(
-                                                          context,
-                                                        ).colorScheme.error,
-                                                        fontSize: 12,
-                                                      ),
-                                                    ),
-                                                    const SizedBox(height: 8),
-                                                  ],
-                                                  OutlinedButton.icon(
-                                                    onPressed: () =>
-                                                        unawaited(_loadMore()),
-                                                    icon: const Icon(
-                                                      Icons.expand_more_rounded,
-                                                    ),
-                                                    label: const Text('載入更多'),
-                                                  ),
-                                                ],
-                                              )
-                                            : Text(
-                                                _loadMoreInfo.isNotEmpty
-                                                    ? '已經看到這裡的全部劇集（$_loadMoreInfo）'
-                                                    : '已經看到這裡的全部劇集',
-                                                style: TextStyle(
-                                                  color: Theme.of(context)
-                                                      .colorScheme
-                                                      .onSurfaceVariant,
-                                                  fontSize: 12,
-                                                ),
-                                              ),
+                                      delegate: SliverChildBuilderDelegate(
+                                        (context, index) => tile(index),
+                                        childCount: _cards.length,
                                       ),
                                     ),
                                   ),
+                                  SliverToBoxAdapter(child: footer),
                                 ],
                               );
                             },
