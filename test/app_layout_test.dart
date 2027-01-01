@@ -26,6 +26,25 @@ void main() {
     });
   });
 
+  group('all-source poster columns', () {
+    test('one rule for every source; TV large screen is 5 across', () {
+      // Chen 2027-01-01: 選項1 一併修改所有片源 一排5部.
+      // Verification sources （劇兔/ppnix/gimyai劇迷...) previously
+      // showed 6 across on TV through a denser formula.
+      expect(posterColumnsForWidth(FormFactor.television, 760), 5);
+      expect(posterColumnsForWidth(FormFactor.television, 620), 5);
+      expect(posterColumnsForWidth(FormFactor.television, 619), 3);
+      expect(posterColumnsForWidth(FormFactor.television, 420), 3);
+      expect(posterColumnsForWidth(FormFactor.television, 419), 2);
+      expect(posterColumnsForWidth(FormFactor.phone, 390), 3);
+      expect(posterColumnsForWidth(FormFactor.phone, 800), 3);
+      expect(posterColumnsForWidth(FormFactor.pad, 1280), 7);
+      expect(posterColumnsForWidth(FormFactor.pad, 800), 4);
+      expect(posterColumnsForWidth(FormFactor.window, 1366), 6);
+      expect(posterColumnsForWidth(FormFactor.window, 1920), 9);
+    });
+  });
+
   group('interface mode resolution', () {
     test('auto selects TV before screen-size rules', () {
       expect(

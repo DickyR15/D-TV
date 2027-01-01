@@ -46,8 +46,29 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
   );
   final Map<String, FocusNode> _generalFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _advancedFocusNodes = <String, FocusNode>{};
-  final Map<String, FocusNode> _advancedSwitchFocusNodes =
-      <String, FocusNode>{};
+  // Batch-action and lock buttons own explicit nodes so the TV
+  // focus chain below can route through them by identity instead
+  // of geometric traversal, which skipped rows/buttons whose
+  // targets sat outside the built viewport (Chen 2027-01-01).
+  final _generalEnableAllFocus = FocusNode(
+    debugLabel: 'source-general-enable-all',
+  );
+  final _generalDisableAllFocus = FocusNode(
+    debugLabel: 'source-general-disable-all',
+  );
+  final _generalRestoreFocus = FocusNode(
+    debugLabel: 'source-general-restore-order',
+  );
+  final _advancedEnableAllFocus = FocusNode(
+    debugLabel: 'source-advanced-enable-all',
+  );
+  final _advancedDisableAllFocus = FocusNode(
+    debugLabel: 'source-advanced-disable-all',
+  );
+  final _advancedRestoreFocus = FocusNode(
+    debugLabel: 'source-advanced-restore-order',
+  );
+  final _lockFocus = FocusNode(debugLabel: 'source-lock-advanced');
   Timer? _tvReorderHoldTimer;
   String? _tvPendingReorderSourceId;
   String? _tvSelectedReorderSourceId;
@@ -130,9 +151,13 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
     for (final node in _advancedFocusNodes.values) {
       node.dispose();
     }
-    for (final node in _advancedSwitchFocusNodes.values) {
-      node.dispose();
-    }
+    _generalEnableAllFocus.dispose();
+    _generalDisableAllFocus.dispose();
+    _generalRestoreFocus.dispose();
+    _advancedEnableAllFocus.dispose();
+    _advancedDisableAllFocus.dispose();
+    _advancedRestoreFocus.dispose();
+    _lockFocus.dispose();
     super.dispose();
   }
 
@@ -297,6 +322,9 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
           key: ValueKey(
             advanced ? 'advanced-enable-all' : 'general-enable-all',
           ),
+          focusNode: advanced
+              ? _advancedEnableAllFocus
+              : _generalEnableAllFocus,
           onPressed: _busy || sources.isEmpty
               ? null
               : () => _batchToggle(sources, true),
@@ -307,6 +335,9 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
           key: ValueKey(
             advanced ? 'advanced-disable-all' : 'general-disable-all',
           ),
+          focusNode: advanced
+              ? _advancedDisableAllFocus
+              : _generalDisableAllFocus,
           onPressed: _busy || sources.isEmpty
               ? null
               : () => _batchToggle(sources, false),
@@ -317,6 +348,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
           key: ValueKey(
             advanced ? 'advanced-restore-order' : 'general-restore-order',
           ),
+          focusNode: advanced ? _advancedRestoreFocus : _generalRestoreFocus,
           onPressed: _busy || _ordering
               ? null
               : () => _restoreDefaultOrder(advanced: advanced),
@@ -453,13 +485,6 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
         return node;
       });
 
-  FocusNode _advancedSwitchFocus(String sourceId) =>
-      _advancedSwitchFocusNodes.putIfAbsent(sourceId, () {
-        final node = FocusNode(debugLabel: 'source-switch-$sourceId');
-        node.addListener(_onFocusChanged);
-        return node;
-      });
-
   bool _isTvConfirmKey(LogicalKeyboardKey key) => {
     LogicalKeyboardKey.select,
     LogicalKeyboardKey.enter,
@@ -503,22 +528,8 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
       return KeyEventResult.ignored;
     }
 
-    // Explicit bridge back to the general section: directional
-    // traversal cannot cross from the advanced sliver to the
-    // (possibly off-screen) general list above it, trapping focus
-    // in the advanced section after unlock (Chen 2026-12-29).
-    if (index == 0 &&
-        key == LogicalKeyboardKey.arrowUp &&
-        (event is KeyDownEvent || event is KeyRepeatEvent)) {
-      final general = _visibleGeneralSources;
-      if (general.isNotEmpty) {
-        final target = _generalSourceFocus(general.last.id);
-        if (target.context != null && target.canRequestFocus) {
-          target.requestFocus();
-          return KeyEventResult.handled;
-        }
-      }
-    }
+    // Up/down routing between sections is owned by the explicit
+    // focus chain (_chainKey); no per-row bridges here.
     if (!_isTvConfirmKey(key)) return KeyEventResult.ignored;
     if (event is KeyDownEvent) {
       if (_busy || _ordering) {
@@ -538,9 +549,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
       final wasShortPress = _tvPendingReorderSourceId == source.id;
       _tvPendingReorderSourceId = null;
       _tvReorderHoldTimer?.cancel();
-      if (wasShortPress &&
-          (_advancedSourceFocus(source.id).hasFocus ||
-              _advancedSwitchFocus(source.id).hasFocus)) {
+      if (wasShortPress && _advancedSourceFocus(source.id).hasFocus) {
         unawaited(_toggle(source, !_switchValue(source)));
       }
       return KeyEventResult.handled;
@@ -577,20 +586,6 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
       }
       return KeyEventResult.ignored;
     }
-    if (key == LogicalKeyboardKey.arrowDown &&
-        (event is KeyDownEvent || event is KeyRepeatEvent) &&
-        index == _visibleGeneralSources.length - 1 &&
-        _unlocked &&
-        widget.store.advancedSourcesUnlocked) {
-      final advanced = _visibleAdvancedSourceIds;
-      if (advanced.isNotEmpty) {
-        final target = _advancedSourceFocus(advanced.first);
-        if (target.context != null && target.canRequestFocus) {
-          target.requestFocus();
-          return KeyEventResult.handled;
-        }
-      }
-    }
     if (!_isTvConfirmKey(key)) return KeyEventResult.ignored;
     if (event is KeyDownEvent) {
       _tvReorderHoldTimer?.cancel();
@@ -619,9 +614,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
     final isTelevision = AppLayout.isTelevision(context);
     final selectedForReorder = _tvSelectedReorderSourceId == source.id;
     final rowFocus = isTelevision ? _advancedSourceFocus(source.id) : null;
-    final switchFocus = isTelevision ? _advancedSwitchFocus(source.id) : null;
-    final hasFocus =
-        isTelevision && (rowFocus!.hasFocus || switchFocus!.hasFocus);
+    final hasFocus = isTelevision && rowFocus!.hasFocus;
     final colors = Theme.of(context).colorScheme;
     final enabled = _switchValue(source);
     final subtitle = selectedForReorder
@@ -647,7 +640,9 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
             color: hasFocus ? colors.primary.withValues(alpha: 0.08) : null,
             borderRadius: BorderRadius.circular(12),
           ),
-          child: ListTile(
+          child: Material(
+            type: MaterialType.transparency,
+            child: ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 8),
             title: Text(uiTraditional(source.name)),
             subtitle: Wrap(
@@ -678,13 +673,26 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
                 Text(subtitle),
               ],
             ),
-            trailing: Switch(
-              key: ValueKey('source-switch-${source.id}'),
-              focusNode: switchFocus,
-              value: enabled,
-              onChanged: _busy || _ordering
-                  ? null
-                  : (value) => _toggle(source, value),
+            // One remote stop per row: the row itself. The switch
+            // is excluded from traversal on TV so up/down moves
+            // row to row instead of alternating row/switch stops.
+            trailing: isTelevision
+                ? ExcludeFocus(
+                    child: Switch(
+                      key: ValueKey('source-switch-${source.id}'),
+                      value: enabled,
+                      onChanged: _busy || _ordering
+                          ? null
+                          : (value) => _toggle(source, value),
+                    ),
+                  )
+                : Switch(
+                    key: ValueKey('source-switch-${source.id}'),
+                    value: enabled,
+                    onChanged: _busy || _ordering
+                        ? null
+                        : (value) => _toggle(source, value),
+                  ),
             ),
           ),
         ),
@@ -736,7 +744,9 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
                 : null,
             borderRadius: BorderRadius.circular(10),
           ),
-          child: SwitchListTile(
+          child: Material(
+            type: MaterialType.transparency,
+            child: SwitchListTile(
             key: ValueKey('source-switch-${source.id}'),
             focusNode: focusNode,
             contentPadding: EdgeInsets.zero,
@@ -746,6 +756,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
             subtitle: selectedForReorder
                 ? const Text('已選取排序：使用遙控器方向鍵移動，按確認完成')
                 : Text(_sourceDescription(source)),
+            ),
           ),
         ),
       ),
@@ -848,10 +859,108 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
     );
   }
 
+
+  /// Explicit TV focus chain for the whole page, as row groups:
+  /// general batch buttons -> general rows -> advanced batch
+  /// buttons (or the password gate while locked) -> advanced
+  /// rows -> lock. Geometric traversal alone skipped general
+  /// rows going down and could not climb back to the advanced
+  /// batch buttons from the advanced rows, because targets
+  /// outside the built viewport do not exist for traversal
+  /// (Chen 2027-01-01). Up/down moves between groups (entering
+  /// a batch group lands on its first button; left/right moves
+  /// inside the batch row); reorder-selected mode keeps its
+  /// own up/down handling in the row key handlers.
+  List<List<FocusNode>> _focusGroups() {
+    final general = _visibleGeneralSources;
+    final groups = <List<FocusNode>>[
+      [_generalEnableAllFocus, _generalDisableAllFocus, _generalRestoreFocus],
+      // Each source row is its own group so up/down walks row by
+      // row; only the batch-button rows group sideways stops.
+      for (final source in general) [_generalSourceFocus(source.id)],
+    ];
+    final unlocked = _unlocked && widget.store.advancedSourcesUnlocked;
+    if (unlocked) {
+      groups.add([
+        _advancedEnableAllFocus,
+        _advancedDisableAllFocus,
+        _advancedRestoreFocus,
+      ]);
+      for (final id in _visibleAdvancedSourceIds) {
+        groups.add([_advancedSourceFocus(id)]);
+      }
+      groups.add([_lockFocus]);
+    } else if (widget.store.administratorPasswordConfigured) {
+      groups.add([_passwordFocus]);
+      groups.add([_unlockButtonFocus]);
+    } else {
+      groups.add([_setupPasswordFocus]);
+    }
+    return groups.where((group) => group.isNotEmpty).toList();
+  }
+
+  void _requestChainFocus(FocusNode node) {
+    node.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = node.context;
+      if (mounted && context != null && node.hasPrimaryFocus) {
+        Scrollable.ensureVisible(
+          context,
+          alignment: 0.5,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.explicit,
+        );
+      }
+    });
+  }
+
+  KeyEventResult _chainKey(FocusNode node, KeyEvent event) {
+    if (!AppLayout.isTelevision(context)) return KeyEventResult.ignored;
+    if (_tvSelectedReorderSourceId != null) return KeyEventResult.ignored;
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.arrowUp &&
+        key != LogicalKeyboardKey.arrowDown &&
+        key != LogicalKeyboardKey.arrowLeft &&
+        key != LogicalKeyboardKey.arrowRight) {
+      return KeyEventResult.ignored;
+    }
+    final groups = _focusGroups();
+    var groupIndex = -1;
+    var nodeIndex = -1;
+    for (var g = 0; g < groups.length; g++) {
+      final n = groups[g].indexWhere((candidate) => candidate.hasPrimaryFocus);
+      if (n >= 0) {
+        groupIndex = g;
+        nodeIndex = n;
+        break;
+      }
+    }
+    if (groupIndex < 0) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight) {
+      // Only batch-button rows move sideways; source rows keep
+      // default traversal (left can leave to navigation).
+      final group = groups[groupIndex];
+      if (group.length < 2) return KeyEventResult.ignored;
+      final next = nodeIndex + (key == LogicalKeyboardKey.arrowLeft ? -1 : 1);
+      if (next < 0 || next >= group.length) return KeyEventResult.handled;
+      _requestChainFocus(group[next]);
+      return KeyEventResult.handled;
+    }
+    final nextGroup =
+        groupIndex + (key == LogicalKeyboardKey.arrowUp ? -1 : 1);
+    if (nextGroup < 0 || nextGroup >= groups.length) {
+      return KeyEventResult.ignored;
+    }
+    _requestChainFocus(groups[nextGroup].first);
+    return KeyEventResult.handled;
+  }
+
   @override
   Widget build(BuildContext context) {
     final general = _visibleGeneralSources;
-    final generalNames = general.map((source) => source.name).join('、');
     return AnimatedBuilder(
       animation: widget.store,
       builder: (context, _) {
@@ -875,9 +984,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
             const SizedBox(height: 8),
             _sectionActions(general, advanced: false),
             const SizedBox(height: 4),
-            Text(
-              '預設開啟 ${general.length} 個一般站源：$generalNames。關閉站源只會將其隱藏，不會刪除收藏及觀看紀錄。',
-            ),
+            const Text('關閉站源只會將其隱藏，不會刪除收藏及觀看紀錄。'),
             const SizedBox(height: 8),
             Text(
               AppLayout.isTelevision(context)
@@ -933,7 +1040,11 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
         final isAdmin = !widget.store.locked && widget.store.profile.admin;
         return Scaffold(
           appBar: AppBar(title: const Text('站源管理')),
-          body: Center(
+          body: Focus(
+            canRequestFocus: false,
+            skipTraversal: true,
+            onKeyEvent: _chainKey,
+            child: Center(
             child: ConstrainedBox(
               constraints: BoxConstraints(
               maxWidth: AppLayout.contentMaxWidth(
@@ -944,7 +1055,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
               child: CustomScrollView(
                 // Keep the password gate and first advanced tiles built so
                 // TV focus targets exist below the general source list.
-                cacheExtent: 1600,
+                cacheExtent: 10000,
                 slivers: [
                   // Build the general list and password gate eagerly: TV
                   // initial focus targets the gate below the general
@@ -1004,6 +1115,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
                               alignment: Alignment.centerLeft,
                               child: TextButton.icon(
                                 key: const ValueKey('lock-advanced-sources'),
+                                focusNode: _lockFocus,
                                 onPressed: _ordering ? null : _lock,
                                 icon: const Icon(Icons.lock_outline_rounded),
                                 label: const Text('立即上鎖'),
@@ -1024,6 +1136,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
                     ),
                 ],
               ),
+            ),
             ),
           ),
         );

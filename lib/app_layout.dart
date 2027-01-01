@@ -304,6 +304,20 @@ int desktopPosterColumnsForWidth(double width) {
   return ((width + 18) / 214).floor().clamp(2, 16).toInt();
 }
 
+/// The one poster-column rule for every source catalog (Chen
+/// 2027-01-01: 所有片源一排 5 部 on his Android TV; verification
+/// sources previously used a denser TV formula and showed 6).
+/// [width] is the catalog content width. TV: 5 columns at
+/// >=620, 3 at >=420, else 2. Phone stays 3; pad/window scale
+/// with width. No source may override this.
+int posterColumnsForWidth(FormFactor formFactor, double width) =>
+    switch (formFactor) {
+      FormFactor.phone => 3,
+      FormFactor.pad => (width / 180).floor().clamp(4, 9).toInt(),
+      FormFactor.window => desktopPosterColumnsForWidth(width),
+      FormFactor.television => width >= 620 ? 5 : width >= 420 ? 3 : 2,
+    };
+
 class AppLayout extends InheritedWidget {
   const AppLayout({
     super.key,

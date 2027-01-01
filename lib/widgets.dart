@@ -1347,21 +1347,15 @@ class StatusPanel extends StatelessWidget {
 }
 
 SliverGridDelegate dramaGridDelegate(BuildContext context, double width) {
-  final (columns, spacing, mainSpacing) = switch (AppLayout.formFactorOf(
-    context,
-  )) {
-    FormFactor.phone => (3, 10.0, 22.0),
-    FormFactor.pad => ((width / 180).floor().clamp(4, 9).toInt(), 18.0, 22.0),
-    FormFactor.window => (
-      ((width + 18) / 178).floor() < 2 ? 2 : ((width + 18) / 178).floor(),
-      18.0,
-      24.0,
-    ),
-    FormFactor.television => (
-      ((width + 20) / 120).floor().clamp(3, 8).toInt(),
-      20.0,
-      24.0,
-    ),
+  final formFactor = AppLayout.formFactorOf(context);
+  // Columns come from the shared all-source rule
+  // (posterColumnsForWidth); only spacing varies by form factor.
+  final columns = posterColumnsForWidth(formFactor, width);
+  final (spacing, mainSpacing) = switch (formFactor) {
+    FormFactor.phone => (10.0, 22.0),
+    FormFactor.pad => (18.0, 22.0),
+    FormFactor.window => (18.0, 24.0),
+    FormFactor.television => (20.0, 24.0),
   };
   final tileWidth = (width - (columns - 1) * spacing) / columns;
   return SliverGridDelegateWithFixedCrossAxisCount(

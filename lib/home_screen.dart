@@ -4810,22 +4810,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   /// Poster density follows the selected form factor, not only viewport width.
-  int _posterColumns(double width) {
-    switch (AppLayout.formFactorOf(context)) {
-      case FormFactor.phone:
-        return 3;
-      case FormFactor.pad:
-        return (width / 180).floor().clamp(4, 9).toInt();
-      case FormFactor.window:
-        return desktopPosterColumnsForWidth(width);
-      case FormFactor.television:
-        return width >= 620
-            ? 5
-            : width >= 420
-            ? 3
-            : 2;
-    }
-  }
+  int _posterColumns(double width) =>
+      posterColumnsForWidth(AppLayout.formFactorOf(context), width);
 
   Widget _televisionGrid(
     List<Drama> items,
