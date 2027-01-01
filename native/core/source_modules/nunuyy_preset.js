@@ -298,6 +298,17 @@ function isVersionLabel(label) {
   return false;
 }
 
+// Trailers are not episodes (Chen 2027-01-01, Gatto): a
+// 預告片/先導片/片花/trailer button is deleted for every work,
+// never numbered or kept as a playable line.
+function isTrailerLabel(label, slug) {
+  var s = str(label).trim();
+  var g = str(slug).trim();
+  return /預告|预告|先導|先导|片花|花絮|花絮/.test(s) ||
+    /^(trailer|teaser|preview)$/i.test(s) ||
+    /(^|[-_])(trailer|teaser|preview)([-_]|$)/i.test(g);
+}
+
 function detail(sourceId) {
   var parsed = splitSid(sourceId);
   if (!parsed.numId) throw new Error("努努影院編號無效");
@@ -362,6 +373,9 @@ function detail(sourceId) {
       referer: activeBase + detailPath
     });
   }
+  chapters = chapters.filter(function (c) {
+    return !isTrailerLabel(c.title, c.id);
+  });
   // 版本線摺疊：電影的 play-btn 全是版本（HD中字／其他／正片），
   // 其他分類僅當全部標籤都是版本名時摺疊。摺成 1 集正片，其餘
   // slug 以 playbackVariants 帶給 resolveMedia 合併線路自動換源，
@@ -447,7 +461,7 @@ function detail(sourceId) {
   var mostlyNumbered = !foldVersions && chapters.length > 0 &&
     numbered.length >= chapters.length / 2;
   if (mostlyNumbered) {
-    // 數字集升序；先導片/預告片等附加集保留原始標籤排在後面。
+    // 數字集升序；附加集保留原始標籤排在後面（預告片已刪除）。
     var extras = chapters.filter(function (c) { return !(c.currentEpisode > 0); });
     numbered.sort(function (a, b) { return a.currentEpisode - b.currentEpisode; });
     numbered.forEach(function (c) { c.title = String(c.currentEpisode); c.name = c.title; });

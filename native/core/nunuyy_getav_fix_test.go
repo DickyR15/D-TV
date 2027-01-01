@@ -34,7 +34,8 @@ var host = {
     if (url.indexOf("/dongman/200.html") >= 0) {
       return { status: 200, body: '<h1 class="product-title">猫的威尼斯奇旅 Gatto</h1>' +
         '<li class="play-btn" ep_slug="line1"><a>第1集</a></li>' +
-        '<li class="play-btn" ep_slug="line2"><a>第2集</a></li>' };
+        '<li class="play-btn" ep_slug="line2"><a>第2集</a></li>' +
+        '<li class="play-btn" ep_slug="trailer"><a>預告片</a></li>' };
     }
     if (url.indexOf("/_gp/200/line1") >= 0) {
       return { status: 200, body: JSON.stringify({ video_plays: [

@@ -1399,6 +1399,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     duoduoCatalog: _isDuoduoCatalog,
   );
 
+  /// Named active conditions under the category row (Chen
+  /// 2027-01-01): the badge count alone never said which
+  /// filters were selected.
+  List<String> get _activeFilterLabels {
+    final source = _remoteFilterSource.isNotEmpty
+        ? _remoteFilterSource
+        : _localFilterSource;
+    var groups = const <CatalogFilterGroup>[];
+    for (final entry in _lastFilterGroups.entries) {
+      if (entry.key.startsWith('$source|')) groups = entry.value;
+    }
+    final labels = catalogActiveFilterLabels(
+      widget.store.catalogView,
+      filterSource: source,
+      filterGroups: groups,
+      duoduoCatalog: _isDuoduoCatalog,
+    );
+    // Remote picks whose group names are not cached yet still
+    // show by value rather than disappearing.
+    if (labels.length < _activeFilterCount && source.isNotEmpty) {
+      for (final entry in widget.store.catalogView.filtersFor(source).entries) {
+        if (!labels.any((label) => label.endsWith('：${entry.value}'))) {
+          labels.add('篩選：${entry.value}');
+        }
+      }
+    }
+    return labels;
+  }
+
   /// 「清除全部篩選」 from an empty catalog: same reset the
   /// panel applies, reloading only when a remote selection
   /// actually changed.
@@ -4545,6 +4574,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ],
             ),
           ),
+        if ((!television || _tab == 8 || _searchResultsOnCurrentTab) &&
+            !_showRecommendations)
+          ActiveFilterSummary(labels: _activeFilterLabels),
         if (_showRecommendations)
           Expanded(
             child: GestureDetector(

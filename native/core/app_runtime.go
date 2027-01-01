@@ -1409,6 +1409,44 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	return result, nil
 }
 
+
+// Trailers are not episodes on any film/TV source (Chen
+// 2027-01-01, first 努努 Gatto then all film sources): a
+// 預告片/先導片/片花/trailer entry is deleted, never numbered
+// or kept as a playable line.
+func isTrailerChapterTitle(title string) bool {
+	t := strings.TrimSpace(title)
+	for _, marker := range []string{"預告", "预告", "先導", "先导", "片花", "花絮", "花絮"} {
+		if strings.Contains(t, marker) {
+			return true
+		}
+	}
+	switch strings.ToLower(t) {
+	case "trailer", "teaser", "preview":
+		return true
+	}
+	return false
+}
+
+func filmSourceTrailersRemoved(source string, chapters []Chapter) []Chapter {
+	switch source {
+	case sourceDuoduo, sourceHanxiaoquan, sourceIkanBot, sourceFourKVM,
+		sourceKKYS, sourceXYKK, sourceNunuyy, sourcePPNix, sourceGimyAI,
+		sourceMaple:
+	default:
+		return chapters
+	}
+	kept := chapters[:0]
+	for _, chapter := range chapters {
+		if isTrailerChapterTitle(chapter.Title) ||
+			isTrailerChapterTitle(chapter.EpisodeString(0)) {
+			continue
+		}
+		kept = append(kept, chapter)
+	}
+	return kept
+}
+
 func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama) (any, error) {
 	source, sourceID, valid := splitProviderDramaID(drama.ID)
 	if !valid {
@@ -1439,7 +1477,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	}
 	if hasCached && now.Before(cached.ExpiresAt) {
 		cachedDrama := mergeNativeDrama(cached.Drama, drama)
-		chapters := append([]Chapter(nil), cached.Chapters...)
+		chapters := filmSourceTrailersRemoved(source, append([]Chapter(nil), cached.Chapters...))
 		warning := cached.Warning
 		engine.mu.Unlock()
 		// The opened detail proves the count; heal its catalog
@@ -1540,6 +1578,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		}
 		return nil, err
 	}
+	chapters = filmSourceTrailersRemoved(source, chapters)
 	if len(chapters) == 0 {
 		return nil, errors.New("该剧暂时没有可播放的分集")
 	}

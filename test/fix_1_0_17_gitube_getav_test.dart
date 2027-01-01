@@ -657,4 +657,13 @@ void main() {
     expect(script, contains("/title/' + id + '.html"));
     expect(script, contains('/watch/'));
   });
+
+  test('trailer labels are deleted on film sources', () {
+    for (final label in ['預告片', '预告', '先導片', '片花', 'Trailer', 'teaser']) {
+      expect(isTrailerEpisodeLabel(label), isTrue, reason: label);
+    }
+    for (final label in ['正片', '第1集', '國語', 'HD']) {
+      expect(isTrailerEpisodeLabel(label), isFalse, reason: label);
+    }
+  });
 }

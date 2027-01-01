@@ -215,3 +215,44 @@ class CatalogSortFilterButton extends StatelessWidget {
     );
   }
 }
+
+/// Clearly named active 排序與篩選 conditions (Chen 2027-01-01:
+/// a count badge alone does not say which filters are selected).
+/// Shown under the category row and at the top of filter panels;
+/// empty labels render nothing.
+class ActiveFilterSummary extends StatelessWidget {
+  const ActiveFilterSummary({super.key, required this.labels});
+
+  final List<String> labels;
+
+  @override
+  Widget build(BuildContext context) {
+    if (labels.isEmpty) return const SizedBox.shrink();
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      key: const ValueKey('active-filter-summary'),
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Icon(Icons.filter_alt_rounded, size: 18, color: colors.primary),
+          Text(
+            '已選篩選：',
+            style: TextStyle(
+              color: colors.primary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          for (final label in labels)
+            Chip(
+              visualDensity: VisualDensity.compact,
+              avatar: const Icon(Icons.check_rounded, size: 16),
+              label: Text(label),
+            ),
+        ],
+      ),
+    );
+  }
+}

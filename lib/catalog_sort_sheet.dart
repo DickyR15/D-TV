@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'app_layout.dart';
+import 'catalog_filters.dart';
 import 'catalog_sort.dart';
 import 'filter_collapse.dart';
 import 'models.dart';
@@ -37,9 +38,17 @@ Future<CatalogView?> chooseCatalogView(
         context: context,
         builder: (dialogContext) => TelevisionActionDialog(
           title: '排序與篩選',
-          message: loadedCount == null
-              ? ''
-              : '目前已載入 ${_formatLoadedCount(loadedCount)} 部',
+          message: [
+            if (loadedCount != null)
+              '目前已載入 ${_formatLoadedCount(loadedCount)} 部',
+            ...catalogActiveFilterLabels(
+              view,
+              filterSource: filterSource,
+              filterGroups: filterGroups,
+              duoduoCatalog: duoduoCatalog,
+              showReleaseFilter: showReleaseFilter,
+            ).map((label) => '已選：$label'),
+          ].join('\n'),
           initialActionId: 'sort-${view.sort.name}',
           actions: [
             for (final sort in CatalogSort.values.where(sorts.contains))
@@ -201,7 +210,18 @@ Future<CatalogView?> chooseCatalogView(
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ],
+              ActiveFilterSummary(
+                labels: catalogActiveFilterLabels(
+                  selected,
+                  filterSource: filterSource,
+                  filterGroups: filterGroups,
+                  duoduoCatalog: duoduoCatalog,
+                  showReleaseFilter: showReleaseFilter,
+                ),
+              ),
               const SizedBox(height: 16),
+              const Text('排序'),
+              const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
@@ -209,6 +229,7 @@ Future<CatalogView?> chooseCatalogView(
                   for (final sort in CatalogSort.values.where(sorts.contains))
                     PressScale(child: ChoiceChip(
                       label: Text(sort.label),
+                      showCheckmark: true,
                       selected: selected.sort == sort,
                       onSelected: (_) => Navigator.pop(
                         context,
@@ -233,6 +254,7 @@ Future<CatalogView?> chooseCatalogView(
                     }.entries)
                       PressScale(child: ChoiceChip(
                         label: Text(entry.value),
+                        showCheckmark: true,
                         selected: selected.release == entry.key,
                         onSelected: (_) => Navigator.pop(
                           context,
@@ -244,7 +266,7 @@ Future<CatalogView?> chooseCatalogView(
               ],
               for (final group in filterGroups) ...[
                 const SizedBox(height: 24),
-                Text(uiTraditional(group.name)),
+                Text('${uiTraditional(group.name)}（已選：${_selectedOptionName(selected, filterSource, group)}）'),
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
@@ -263,6 +285,7 @@ Future<CatalogView?> chooseCatalogView(
                     ))
                       PressScale(child: ChoiceChip(
                         label: Text(uiTraditional(option.name)),
+                        showCheckmark: true,
                         selected:
                             (selected.remoteFilters[
                                       '$filterSource:${group.id}'] ??
@@ -331,6 +354,38 @@ Future<CatalogView?> chooseCatalogView(
       );
     },
   );
+}
+
+/// Named active conditions for the panel header: sort, release
+/// and every selected filter group, so the user can see exactly
+/// what is selected without hunting chip colours (Chen
+/// 2027-01-01, all sources).
+List<String> catalogActiveFilterLabels(
+  CatalogView view, {
+  required String filterSource,
+  required List<CatalogFilterGroup> filterGroups,
+  bool duoduoCatalog = false,
+  bool showReleaseFilter = true,
+}) {
+  final labels = <String>[];
+  final sort = duoduoCatalog ? view.duoduoSort : view.sort;
+  final defaultSort = duoduoCatalog ? CatalogSort.popular : CatalogSort.date;
+  if (sort != defaultSort) labels.add('排序：${sort.label}');
+  if (showReleaseFilter && !duoduoCatalog && view.release.isNotEmpty) {
+    labels.add(
+      '連載狀態：${const {'ongoing': '連載中', 'finished': '已完結', 'unknown': '未知'}[view.release] ?? view.release}',
+    );
+  }
+  for (final group in filterGroups) {
+    final value = view.remoteFilters['$filterSource:${group.id}'] ?? '';
+    if (value.isEmpty) continue;
+    var name = value;
+    for (final option in group.options) {
+      if (option.id == value) name = uiTraditional(option.name);
+    }
+    labels.add('${uiTraditional(group.name)}：$name');
+  }
+  return labels;
 }
 
 String _selectedOptionName(

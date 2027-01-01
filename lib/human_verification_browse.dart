@@ -61,6 +61,20 @@ class HumanVerificationCatalogController {
 /// The episode keeps its own detail address so the detail page
 /// can list episodes and play the selected one; grouping never
 /// invents an address the site did not list.
+/// Trailers are not episodes on film/TV sources (Chen
+/// 2027-01-01): 預告片/先導片/片花/trailer entries are
+/// deleted, never numbered or kept as a playable line.
+bool isTrailerEpisodeLabel(String label) {
+  final text = label.trim();
+  if (RegExp(r'預告|预告|先導|先导|片花|花絮|花絮').hasMatch(text)) {
+    return true;
+  }
+  return RegExp(
+    r'^(trailer|teaser|preview)$',
+    caseSensitive: false,
+  ).hasMatch(text);
+}
+
 class VerificationEpisodeRef {
   const VerificationEpisodeRef({
     required this.number,
@@ -13356,6 +13370,7 @@ VerificationWebDetail? verificationGimyaiWebDetail(
       final match = playPattern.firstMatch(uri.path);
       if (match == null || match.group(1) != id || !seen.add(url)) continue;
       final episodeLabel = _gimyClean(rawEpisode['label']);
+      if (isTrailerEpisodeLabel(episodeLabel)) continue;
       episodes.add((
         label: episodeLabel,
         url: url,
@@ -15126,6 +15141,43 @@ class _HumanVerificationCatalogViewState
     'xo' => _xoPanelPick == null ? 0 : 1,
     _ => _panelPick == null ? 0 : 1,
   };
+
+  /// Named active panel pick for the 已選篩選 row/panel header
+  /// (Chen 2027-01-01): verification panels previously showed
+  /// no selected state at all (every chip selected:false).
+  List<String> get _activeFilterLabels {
+    if (widget.sourceId == 'ppnix') {
+      final selection =
+          _ppnixSelection[_selectedCategory == '電視劇' ? 'tv' : 'movie']!;
+      String label(String group, String value) {
+        final context = _selectedCategory == '電視劇' ? 'tv' : 'movie';
+        for (final (name, options) in _ppnixFilters[context] ??
+            const <(String, List<PpnixFilterOption>)>[]) {
+          if (name != group) continue;
+          for (final option in options) {
+            if (option.value == value) return option.label;
+          }
+        }
+        return value;
+      }
+
+      return [
+        if (selection.genre.isNotEmpty)
+          '類型：${label('類型', selection.genre)}',
+        if (selection.country.isNotEmpty)
+          '國家：${label('國家', selection.country)}',
+        if (selection.year.isNotEmpty) '年代：${label('年代', selection.year)}',
+        if (selection.sort.isNotEmpty) '排序：${label('排序', selection.sort)}',
+      ];
+    }
+    final pick = widget.sourceId == 'xo' ? _xoPanelPick : _panelPick;
+    return [if (pick != null) '篩選：${pick.name}'];
+  }
+
+  bool _isPanelOptionSelected(HumanVerificationCategory option) {
+    final pick = widget.sourceId == 'xo' ? _xoPanelPick : _panelPick;
+    return pick != null && pick.name == option.name && pick.url == option.url;
+  }
   // Latest catalog navigation requested while busy (header search /
   // chip tap during a load): queued, never silently dropped.
   ({String url, String label})? _pendingCatalogNav;
@@ -17465,6 +17517,7 @@ class _HumanVerificationCatalogViewState
                           ],
                         ),
                       ),
+                      ActiveFilterSummary(labels: _activeFilterLabels),
                       if (visibleGroups.isEmpty)
                         const Padding(
                           padding: EdgeInsets.symmetric(
@@ -17483,13 +17536,18 @@ class _HumanVerificationCatalogViewState
                             final visible = collapsedFilterOptions(
                               options,
                               expanded: expandedGroups.contains(group),
+                              selectedIndex: options.indexWhere(
+                                _isPanelOptionSelected,
+                              ),
                             );
                             return Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 const SizedBox(height: 14),
                                 Text(
-                                  group,
+                                  options.any(_isPanelOptionSelected)
+                                      ? '$group（已選：${options.firstWhere(_isPanelOptionSelected).name}）'
+                                      : group,
                                   style: Theme.of(
                                     sheetContext,
                                   ).textTheme.labelLarge,
@@ -17506,7 +17564,10 @@ class _HumanVerificationCatalogViewState
                                           // first subcategory.
                                           autofocus: groupIndex == 0 && i == 0,
                                           label: Text(visible[i].name),
-                                          selected: false,
+                                          showCheckmark: true,
+                                          selected: _isPanelOptionSelected(
+                                            visible[i],
+                                          ),
                                           onSelected: (_) => Navigator.pop(
                                             sheetContext,
                                             visible[i],
@@ -17710,6 +17771,18 @@ class _HumanVerificationCatalogViewState
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          ActiveFilterSummary(
+                            labels: [
+                              for (final (group, value) in [
+                                ('類型', draft.genre),
+                                ('國家', draft.country),
+                                ('年代', draft.year),
+                                ('排序', draft.sort),
+                              ])
+                                if (value.isNotEmpty)
+                                  '$group：${groups.expand((g) => g.$2).where((o) => o.value == value).map((o) => o.label).firstOrNull ?? value}',
+                            ],
+                          ),
                           if (groups.isEmpty)
                             const Padding(
                               padding: EdgeInsets.symmetric(vertical: 24),
@@ -23106,6 +23179,10 @@ class _HumanVerificationCatalogViewState
                   )
                 : null,
           ),
+        if (_verified &&
+            widget.initialPlayUrl == null &&
+            widget.initialDetailDrama == null)
+          ActiveFilterSummary(labels: _activeFilterLabels),
         Expanded(
           child: LayoutBuilder(
             builder: (context, constraints) {

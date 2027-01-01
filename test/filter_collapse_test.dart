@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hgtv/catalog_filters.dart';
 import 'package:hgtv/catalog_sort.dart';
 import 'package:hgtv/catalog_sort_sheet.dart';
 import 'package:hgtv/filter_collapse.dart';
@@ -77,5 +78,38 @@ void main() {
 
     expect(find.text('1949'), findsOneWidget);
     expect(find.text('收起'), findsOneWidget);
+  });
+
+  // Chen 2027-01-01: selected filters must be named, not only
+  // counted/coloured.
+  test('active filter labels name sort, release and groups', () {
+    final labels = catalogActiveFilterLabels(
+      const CatalogView(
+        sort: CatalogSort.heat,
+        release: 'finished',
+        remoteFilters: {'kkys:area': 'tw', 'other:area': 'hk'},
+      ),
+      filterSource: 'kkys',
+      filterGroups: const [
+        CatalogFilterGroup('area', '地區', [
+          CatalogFilterOption('', '全部'),
+          CatalogFilterOption('tw', '台灣'),
+        ]),
+      ],
+    );
+    expect(labels, ['排序：熱門程度', '連載狀態：已完結', '地區：台灣']);
+  });
+
+  testWidgets('active filter summary names selections', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: ActiveFilterSummary(labels: ['地區：台灣', '年份：2026']),
+        ),
+      ),
+    );
+    expect(find.text('已選篩選：'), findsOneWidget);
+    expect(find.text('地區：台灣'), findsOneWidget);
+    expect(find.text('年份：2026'), findsOneWidget);
   });
 }
