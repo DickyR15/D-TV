@@ -209,8 +209,9 @@ void main() {
         const Duration(milliseconds: 350),
       );
       // Catalog entry polls fast too (javrate/xo sat on
-      // 讀不到作品 then suddenly showed posters); only
-      // Jable keeps the verified 2s cadence.
+      // 讀不到作品 then suddenly showed posters). Jable
+      // joined 350ms 2027-01-01: Android TV catalog sat on
+      // 正在載入目錄 long after rendering at the 2s cadence.
       expect(
         verificationDetailPollInterval(detailMode: false, sourceId: 'xo'),
         const Duration(milliseconds: 350),
@@ -221,7 +222,7 @@ void main() {
       );
       expect(
         verificationDetailPollInterval(detailMode: false, sourceId: 'jable'),
-        const Duration(seconds: 2),
+        const Duration(milliseconds: 350),
       );
       // Bound scales with cadence: shell wait stays bounded
       // but a slow-rendering page is not failed early.
@@ -471,6 +472,104 @@ void main() {
     expect(verificationExtractCardsScript, contains('images.weserv.nl'));
   });
 
+  test('visible tick-box holds stable, loading burns no budget', () {
+    // xo/javrate Android TV (Chen 2027-01-01): checkbox
+    // popped up then vanished, catalog never appeared, while
+    // Windows was normal. Visible widget gates even when
+    // work links render behind it; readable works still win.
+    expect(
+      verificationCatalogEntryDecision(
+        challenge: true,
+        itemCount: 0,
+        emptyPolls: 999,
+        renderedWorks: 50,
+        challengeWidget: true,
+      ),
+      VerificationCatalogEntry.challenge,
+    );
+    expect(
+      verificationCatalogEntryDecision(
+        challenge: true,
+        itemCount: 50,
+        emptyPolls: 0,
+        renderedWorks: 50,
+        challengeWidget: true,
+      ),
+      VerificationCatalogEntry.enter,
+    );
+    // Extraction reports the visible widget + readyState.
+    expect(verificationExtractCardsScript, contains('challengeWidget'));
+    expect(
+      verificationExtractCardsScript,
+      contains('challenges.cloudflare.com'),
+    );
+    expect(verificationExtractCardsScript, contains('readyState'));
+    // Slow Android page load must not burn the empty budget
+    // (60x350ms) and seed-reload mid-load/mid-verification.
+    expect(
+      verificationCatalogPollCountsTowardEmpty(
+        pageReady: false,
+        challengeNow: false,
+        itemCount: 0,
+      ),
+      isFalse,
+    );
+    expect(
+      verificationCatalogPollCountsTowardEmpty(
+        pageReady: false,
+        challengeNow: true,
+        itemCount: 0,
+      ),
+      isTrue,
+    );
+    expect(
+      verificationCatalogPollCountsTowardEmpty(
+        pageReady: true,
+        challengeNow: false,
+        itemCount: 0,
+      ),
+      isTrue,
+    );
+    // Flag flicker after reveal: hold revealed, no re-mask,
+    // until works enter or the page stays clear+empty.
+    expect(
+      verificationChallengeHold(
+        latched: true,
+        challengeNow: false,
+        itemCount: 0,
+        clearPolls: 0,
+      ),
+      isTrue,
+    );
+    expect(
+      verificationChallengeHold(
+        latched: true,
+        challengeNow: false,
+        itemCount: 0,
+        clearPolls: verificationChallengeHoldPolls,
+      ),
+      isFalse,
+    );
+    expect(
+      verificationChallengeHold(
+        latched: true,
+        challengeNow: false,
+        itemCount: 12,
+        clearPolls: 0,
+      ),
+      isFalse,
+    );
+    expect(
+      verificationChallengeHold(
+        latched: false,
+        challengeNow: false,
+        itemCount: 0,
+        clearPolls: 0,
+      ),
+      isFalse,
+    );
+  });
+
   test('huaduys detail hijack reloads bounded with mirror advance', () {
     expect(
       verificationDetailHijackReload(reloadsSoFar: 0, hasMirrors: true).reload,
@@ -508,11 +607,7 @@ void main() {
     // cards (originalTitle lost) heal via the alias pair.
     final config = humanVerificationConfigs['xykk']!;
     for (final (raw, canonical, detailTitle) in [
-      (
-        '哈利·波特與魔法石2026 哈利波特：神祕的魔法石',
-        '哈利波特：神祕的魔法石',
-        '哈利·波特與魔法石2026',
-      ),
+      ('哈利·波特與魔法石2026 哈利波特：神祕的魔法石', '哈利波特：神祕的魔法石', '哈利·波特與魔法石2026'),
       ('第二個訊號 信號2', '信號2', '第二個訊號'),
     ]) {
       final drama = verificationCardDrama(

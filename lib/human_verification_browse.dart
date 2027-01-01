@@ -911,6 +911,7 @@ VerificationCatalogEntry verificationCatalogEntryDecision({
   required int itemCount,
   required int emptyPolls,
   int renderedWorks = 0,
+  bool challengeWidget = false,
 }) {
   // A page that already renders readable works is loaded even
   // when a hidden Turnstile iframe keeps the challenge flag
@@ -919,6 +920,14 @@ VerificationCatalogEntry verificationCatalogEntryDecision({
   // arrive here as itemCount 0 from the caller, so a genuine
   // challenge with only junk cards still waits for the user.
   if (itemCount >= 3) return VerificationCatalogEntry.enter;
+  // A VISIBLE tick-box widget gates the catalog even when
+  // work links already render behind it (xo/javrate on
+  // Android TV, Chen 2027-01-01: checkbox popped up, then
+  // vanished, catalog never appeared). That is the user's
+  // verification to complete personally — reveal it stably
+  // and never seed-reload it away. A hidden widget never
+  // sets this flag (extraction checks visibility/size).
+  if (challengeWidget) return VerificationCatalogEntry.challenge;
   // Page already renders work links but extraction read none
   // (javrate +1724: site catalog visible, stuck revealed):
   // not a human challenge — stay masked and keep polling /
@@ -931,6 +940,43 @@ VerificationCatalogEntry verificationCatalogEntryDecision({
   }
   return VerificationCatalogEntry.wait;
 }
+
+/// Consecutive non-challenge polls a revealed verification
+/// page stays revealed after the challenge flag flickers off
+/// (widget re-render / post-tick redirect on a slow Android
+/// WebView). Re-masking on the first flicker made the
+/// tick-box pop up and vanish before Chen could tick it
+/// (xo/javrate Android TV, 2027-01-01); holding ~8 polls
+/// (2.8s at 350ms) lets the redirect land works, which enter
+/// immediately, and only a page that stays challenge-free
+/// with no works returns to the masked wait/reload path.
+const verificationChallengeHoldPolls = 8;
+
+bool verificationChallengeHold({
+  required bool latched,
+  required bool challengeNow,
+  required int itemCount,
+  required int clearPolls,
+}) =>
+    latched &&
+    !challengeNow &&
+    itemCount < 3 &&
+    clearPolls < verificationChallengeHoldPolls;
+
+/// An extraction poll may only burn the bounded empty-wait
+/// budget once the page itself finished loading. On Android
+/// TV the seed page can take far longer than 60×350ms to
+/// load; counting those polls failed the entry and
+/// seed-reloaded the page mid-load / mid-verification,
+/// looping xo/javrate forever while Windows (faster load,
+/// session already valid) entered normally (Chen
+/// 2027-01-01). A challenge sighting or readable works
+/// always count — they prove the page rendered.
+bool verificationCatalogPollCountsTowardEmpty({
+  required bool pageReady,
+  required bool challengeNow,
+  required int itemCount,
+}) => pageReady || challengeNow || itemCount >= 3;
 
 /// Mirror-seed rotation for sources with [HumanVerificationConfig]
 /// mirror hosts (huaduys). Chen #2985: www.huaduys.org answered
@@ -11532,6 +11578,24 @@ const _extractCardsJs = r"""
       'a[href*="/movie/detail/"], a[href*="/videos/"], ' +
       'a[href*="/video/"], a[href*="/title/"]')]
       .map(a => a.href.split('#')[0])).size;
+  // Visible tick-box widget (Turnstile embedded in the site
+  // page, not a Cloudflare interstitial): xo/javrate gate the
+  // catalog behind it with a normal page title and no
+  // #challenge-form, so the old detection read challenge=false,
+  // burned the empty-poll budget and seed-reloaded the box
+  // away before it could be ticked (Android TV, Chen
+  // 2027-01-01). Visibility+size keep hidden login/search
+  // widgets from counting; readable works still win in Dart.
+  const challengeWidget = [
+    ...document.querySelectorAll(
+      '.cf-turnstile, iframe[src*="challenges.cloudflare.com"], ' +
+      '#challenge-form iframe, [id*="turnstile"] iframe')
+  ].some(el => {
+    const r = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return r.width >= 50 && r.height >= 20 &&
+      style.display !== 'none' && style.visibility !== 'hidden';
+  });
   return JSON.stringify({
     // A rendered catalog with readable works is not a challenge
     // even when the page also embeds a turnstile widget (login/
@@ -11539,7 +11603,10 @@ const _extractCardsJs = r"""
     // fully loaded page (Chen 2026-12-21 screenshot).
     challenge: document.title.includes('Just a moment') ||
       (!!document.querySelector('#challenge-form') &&
-        cardsOut.length === 0 && renderedWorks < 3),
+        cardsOut.length === 0 && renderedWorks < 3) ||
+      (challengeWidget && cardsOut.length < 3),
+    challengeWidget: challengeWidget && cardsOut.length < 3,
+    readyState: document.readyState,
     renderedWorks,
     url: location.href,
     title: document.title,
@@ -12874,13 +12941,16 @@ bool verificationDetailSkipsNative(String sourceId) => sourceId == 'xykk';
 /// extractions; detail mode polls at catalog speed instead.
 /// The empty-poll bound scales with it so the total shell
 /// wait stays comparable (~60s at 2s, ~31s at 350ms with
-/// onPageFinished also extracting immediately).
+/// onPageFinished also extracting immediately). Jable joined
+/// the 350ms cadence 2027-01-01: on Android TV its catalog
+/// sat on 正在載入目錄 long after rendering because entry
+/// only re-extracted every 2s (and Android's onPageFinished
+/// fires late); the busy guard still prevents overlapping
+/// extractions, and Jable categories/panels are untouched.
 Duration verificationDetailPollInterval({
   required bool detailMode,
   String sourceId = '',
-}) => detailMode || sourceId != 'jable'
-    ? const Duration(milliseconds: 350)
-    : const Duration(seconds: 2);
+}) => const Duration(milliseconds: 350);
 
 int verificationDetailEmptyPollLimit({required bool detailMode}) =>
     detailMode ? 90 : 30;
@@ -13698,8 +13768,11 @@ VerificationWebDetail? verificationGimyaiWebDetail(
       for (final raw in (rawRow['names'] as List? ?? const []))
         if (_gimyClean(raw).isNotEmpty) _gimyClean(raw),
     ];
-    if (key.startsWith('主演') || key.startsWith('演員') || key.startsWith('演员') ||
-        key.startsWith('明星') || key.startsWith('卡司')) {
+    if (key.startsWith('主演') ||
+        key.startsWith('演員') ||
+        key.startsWith('演员') ||
+        key.startsWith('明星') ||
+        key.startsWith('卡司')) {
       // Anchored names first; a plain-text 主演 row （主演：甲、乙
       // with no actor links) is still the site cast — reading
       // only anchors left those details with no 主演陣容.
@@ -15008,6 +15081,14 @@ class _HumanVerificationCatalogViewState
   int _catalogEmptyPolls = 0;
   int _catalogChallengeEmptyPolls = 0;
   int _catalogChallengeReloads = 0;
+  // Revealed-verification latch: once a genuine challenge is
+  // uncovered for the user, a flickering challenge flag must
+  // not re-mask it before the tick-box can be ticked
+  // (xo/javrate Android TV, Chen 2027-01-01). Released by
+  // entering the catalog or by a sustained challenge-free
+  // empty page (see verificationChallengeHold).
+  bool _challengeLatched = false;
+  int _challengeClearPolls = 0;
   bool _catalogEntryBusy = false;
   bool _catalogEntryFailed = false;
   // onCatalogEntered fires at most once per view instance, even
@@ -15226,8 +15307,9 @@ class _HumanVerificationCatalogViewState
           _ppnixSelection[_selectedCategory == '電視劇' ? 'tv' : 'movie']!;
       String label(String group, String value) {
         final context = _selectedCategory == '電視劇' ? 'tv' : 'movie';
-        for (final (name, options) in _ppnixFilters[context] ??
-            const <(String, List<PpnixFilterOption>)>[]) {
+        for (final (name, options)
+            in _ppnixFilters[context] ??
+                const <(String, List<PpnixFilterOption>)>[]) {
           if (name != group) continue;
           for (final option in options) {
             if (option.value == value) return option.label;
@@ -15237,8 +15319,7 @@ class _HumanVerificationCatalogViewState
       }
 
       return [
-        if (selection.genre.isNotEmpty)
-          '類型：${label('類型', selection.genre)}',
+        if (selection.genre.isNotEmpty) '類型：${label('類型', selection.genre)}',
         if (selection.country.isNotEmpty)
           '國家：${label('國家', selection.country)}',
         if (selection.year.isNotEmpty) '年代：${label('年代', selection.year)}',
@@ -15253,6 +15334,7 @@ class _HumanVerificationCatalogViewState
     final pick = widget.sourceId == 'xo' ? _xoPanelPick : _panelPick;
     return pick != null && pick.name == option.name && pick.url == option.url;
   }
+
   // Latest catalog navigation requested while busy (header search /
   // chip tap during a load): queued, never silently dropped.
   ({String url, String label})? _pendingCatalogNav;
@@ -17115,7 +17197,9 @@ class _HumanVerificationCatalogViewState
           'error=${diag is Map ? diag['error'] ?? '-' : '-'}';
       if (signature != _lastPosterDiag) {
         _lastPosterDiag = signature;
-        DiaryService.add('[VerifyCatalog] source=${widget.sourceId} poster $signature');
+        DiaryService.add(
+          '[VerifyCatalog] source=${widget.sourceId} poster $signature',
+        );
       }
     }
     return cards;
@@ -17403,17 +17487,26 @@ class _HumanVerificationCatalogViewState
       // resolving to the first chip （全部） while AI短劇 works
       // are showing (Chen 2027-01-01).
       const typeNames = {
-        '2': '電視劇', '34': '短劇', '32': 'AI短劇', '1': '電影',
-        '4': '動漫', '29': '綜藝', '13': '陸劇', '20': '韓劇',
-        '16': '美劇', '15': '日劇', '14': '台劇', '21': '港劇',
-        '31': '海外劇', '22': '紀錄片',
+        '2': '電視劇',
+        '34': '短劇',
+        '32': 'AI短劇',
+        '1': '電影',
+        '4': '動漫',
+        '29': '綜藝',
+        '13': '陸劇',
+        '20': '韓劇',
+        '16': '美劇',
+        '15': '日劇',
+        '14': '台劇',
+        '21': '港劇',
+        '31': '海外劇',
+        '22': '紀錄片',
       };
-      final typeId = RegExp(r'/(?:browse|filter)/(\d+)(?:[-.]|$)')
-          .firstMatch(Uri.tryParse(_catalogCurrentUrl)?.path ?? '')
-          ?.group(1);
+      final typeId = RegExp(
+        r'/(?:browse|filter)/(\d+)(?:[-.]|$)',
+      ).firstMatch(Uri.tryParse(_catalogCurrentUrl)?.path ?? '')?.group(1);
       final followed = typeNames[typeId];
-      if (followed != null &&
-          _categories.any((c) => c.name == followed)) {
+      if (followed != null && _categories.any((c) => c.name == followed)) {
         _selectedCategory = followed;
       }
     }
@@ -18328,10 +18421,7 @@ class _HumanVerificationCatalogViewState
           (data['lines'] as List? ?? const []).isNotEmpty &&
           !verificationGimyaiTitleMatches(drama.title, rawTitle) &&
           (drama.originalTitle.isEmpty ||
-              !verificationGimyaiTitleMatches(
-                drama.originalTitle,
-                rawTitle,
-              ))) {
+              !verificationGimyaiTitleMatches(drama.originalTitle, rawTitle))) {
         _catalogEntryFailed = true;
         setState(() {
           _showWebView = false;
@@ -18505,6 +18595,55 @@ class _HumanVerificationCatalogViewState
     // poll limit still fails formally if nothing renders.
     // Scrolling wakes lazy/IntersectionObserver grids the
     // hidden WebView never scrolled.
+    final challengeNow =
+        data['challenge'] == true || data['challengeWidget'] == true;
+    final readyState = '${data['readyState'] ?? ''}';
+    final pageReady = readyState.isEmpty
+        ? _pageLoaded
+        : readyState == 'complete';
+    // Still loading on a slow Android WebView: masked wait
+    // without burning the empty budget or seed-reloading the
+    // page out from under itself (xo/javrate loop, Chen
+    // 2027-01-01). A challenge sighting falls through and
+    // reveals at once — the tick-box may already be usable.
+    if (!verificationCatalogPollCountsTowardEmpty(
+      pageReady: pageReady,
+      challengeNow: challengeNow,
+      itemCount: items.length,
+    )) {
+      if (!_challengeLatched) {
+        setState(() {
+          _showWebView = false;
+          _status = '正在載入目錄…';
+        });
+      }
+      return;
+    }
+    if (challengeNow) {
+      _challengeLatched = true;
+      _challengeClearPolls = 0;
+    } else if (verificationChallengeHold(
+      latched: _challengeLatched,
+      challengeNow: challengeNow,
+      itemCount: items.length,
+      clearPolls: _challengeClearPolls,
+    )) {
+      // Flag flickered off (widget re-render / post-tick
+      // redirect): keep the page revealed and stable, count
+      // nothing toward empty/failed, never reload.
+      _challengeClearPolls++;
+      setState(() {
+        _showWebView = true;
+        _status = '站方仍顯示驗證頁：請在下方頁面親自完成 Cloudflare 驗證（勾選框），完成後會自動載入目錄';
+      });
+      return;
+    } else if (_challengeLatched && items.length < 3) {
+      // Sustained challenge-free empty page: release the
+      // latch and resume the masked wait/reload path.
+      _challengeLatched = false;
+      _challengeClearPolls = 0;
+      _catalogEmptyPolls = 0;
+    }
     final sparseHuaduys =
         const {
           'huaduys',
@@ -18516,19 +18655,19 @@ class _HumanVerificationCatalogViewState
         }.contains(widget.sourceId) &&
         items.length < 3 &&
         _catalogEmptyPolls < 8;
-    if (sparseHuaduys && data['challenge'] != true) {
+    if (sparseHuaduys && !challengeNow) {
       unawaited(_scrollCatalogForLazy());
     }
     // A shell page whose grid never rendered (javrate first
     // entry raw=0 for 60 polls, Chen 2026-12-31) may need a
     // later scroll wake too, not only the first sparse polls.
-    if (data['challenge'] != true &&
+    if (!challengeNow &&
         items.isEmpty &&
         _catalogEmptyPolls > 0 &&
         _catalogEmptyPolls % 8 == 0) {
       unawaited(_scrollCatalogForLazy());
     }
-    if (data['challenge'] != true && (items.isEmpty || sparseHuaduys)) {
+    if (!challengeNow && (items.isEmpty || sparseHuaduys)) {
       _catalogEmptyPolls++;
     } else {
       _catalogEmptyPolls = 0;
@@ -18549,7 +18688,7 @@ class _HumanVerificationCatalogViewState
             _selectedCategory,
           ).url,
         );
-    if (data['challenge'] != true &&
+    if (!challengeNow &&
         !getavWillLoadCategory &&
         verificationGetavPosterWait(
           sourceId: widget.sourceId,
@@ -18572,7 +18711,7 @@ class _HumanVerificationCatalogViewState
     // extra entry polls (the verify poll is ~2s) while
     // fetches are pending; a landing page about to load the
     // selected category never waits, exactly as above.
-    if (data['challenge'] != true &&
+    if (!challengeNow &&
         !getavWillLoadCategory &&
         verificationGetavCapFetchWait(
           sourceId: widget.sourceId,
@@ -18594,18 +18733,20 @@ class _HumanVerificationCatalogViewState
       itemCount: sparseHuaduys ? 0 : items.length,
       emptyPolls: _catalogEmptyPolls,
       renderedWorks: (data['renderedWorks'] as num?)?.toInt() ?? 0,
+      challengeWidget: data['challengeWidget'] == true,
     )) {
       case VerificationCatalogEntry.challenge:
         // Only a real challenge uncovers the page; a homepage
         // that merely loaded stays covered until the catalog
         // grid replaces it (no homepage flash-then-jump).
-        // A challenge flag with zero readable works forever
-        // (javrate first entry sat on the site page until Chen
-        // switched source and back) gets bounded reloads of
-        // the seed instead of empty-waiting: the page may be
-        // a rendered catalog whose extraction missed, and a
-        // fresh load re-renders it. Genuine challenge time is
-        // still the user's between reloads.
+        // NEVER seed-reload a revealed challenge: the old
+        // 60-poll reload (21s at 350ms) refreshed the page
+        // while Chen was still reaching for the tick-box on
+        // Android TV, so xo/javrate looped loading →
+        // checkbox → gone → loading (2027-01-01). Challenge
+        // time is the user's, unbounded; the latch above
+        // keeps the page stable through flag flicker, and
+        // readable works enter immediately when it clears.
         _catalogChallengeEmptyPolls++;
         if (_catalogChallengeEmptyPolls == 1 ||
             _catalogChallengeEmptyPolls % 12 == 0) {
@@ -18616,14 +18757,6 @@ class _HumanVerificationCatalogViewState
             'raw=${(data['items'] as List? ?? const []).length} '
             'items=${items.length}',
           );
-        }
-        if (_catalogChallengeEmptyPolls >= 60 &&
-            _catalogChallengeReloads < 2) {
-          _catalogChallengeReloads++;
-          _catalogChallengeEmptyPolls = 0;
-          await _stopLoading();
-          await _loadUrl(_activeSeedUrl);
-          return;
         }
         setState(() {
           _showWebView = true;
@@ -18638,8 +18771,7 @@ class _HumanVerificationCatalogViewState
         if (((data['renderedWorks'] as num?)?.toInt() ?? 0) >= 3) {
           _catalogChallengeEmptyPolls++;
         }
-        if (_catalogChallengeEmptyPolls >= 12 &&
-            _catalogChallengeReloads < 2) {
+        if (_catalogChallengeEmptyPolls >= 12 && _catalogChallengeReloads < 2) {
           _catalogChallengeReloads++;
           _catalogChallengeEmptyPolls = 0;
           setState(() {
@@ -18704,6 +18836,8 @@ class _HumanVerificationCatalogViewState
     }
     _catalogChallengeEmptyPolls = 0;
     _catalogChallengeReloads = 0;
+    _challengeLatched = false;
+    _challengeClearPolls = 0;
     unawaited(HumanVerificationStore.saveVerifiedAt(widget.sourceId));
     unawaited(_harvestVerificationSession());
     // GetAV: landing-page cards are not the selected category
