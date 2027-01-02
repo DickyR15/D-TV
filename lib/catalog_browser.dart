@@ -108,6 +108,19 @@ const aggregateSearchCachedOnlySources = {
   'xykk',
 };
 
+/// Sources that contribute cached/remembered rows only to the
+/// 全部站源 aggregate catalog (never a native request, never a
+/// failure): the WebView-only set plus 劇兔 (xykk), whose catalog
+/// likewise lives behind in-app human verification — asking the
+/// native core in the aggregate intermittently returned a
+/// warning that flagged the whole aggregate as 目錄更新失敗
+/// (Chen 2027-01-02). Selecting 劇兔 itself still verifies in
+/// the WebView.
+const aggregateCachedOnlyCatalogSources = {
+  ...webViewOnlyCatalogSources,
+  'xykk',
+};
+
 String categoryName(String name, {String source = ''}) {
   final compact = name.trim().replaceAll(RegExp(r'\s+'), '');
   // 123AV: 最近添加 was renamed to the site's 最近加入 (Chen
@@ -771,7 +784,16 @@ class CatalogBrowser {
       _menus.addAll(loadedMenus);
       _invalidateChoices();
     }
-    return failures.isEmpty ? null : '部分分類暫未載入，點選重試';
+    // Aggregate: one source's menu failing while others loaded
+    // is not an overall failure (Chen 2027-01-02) — the chips
+    // that did load stay usable and the failed source is
+    // retried on the next entry. Only a total failure (no menu
+    // at all, or a single-source group) reports.
+    if (failures.isEmpty ||
+        (group.sources.length > 1 && loadedMenus.isNotEmpty)) {
+      return null;
+    }
+    return '部分分類暫未載入，點選重試';
   }
 
   List<_CatalogChoice> _choices(SourceGroup group) {
@@ -1079,7 +1101,18 @@ class CatalogBrowser {
           (page, source) => max(page, session.entries[source]!.page),
         ),
         fresh: sourceOrder.every((source) => session.entries[source]!.fresh),
-        warning: failures.values.toSet().join('；'),
+        // Aggregate: a single source failing transiently must
+        // not flag the whole 全部站源 catalog as 目錄更新失敗
+        // while other sources' rows are on screen (Chen
+        // 2027-01-02: banner appeared, retry cleared it, then
+        // it returned on the next background refresh after the
+        // fresh window expired). The failed entry stays
+        // non-fresh, so the next entry/refresh retries it
+        // silently. Only an aggregate with no rows at all —
+        // or a single-source catalog — reports the failure.
+        warning: group.sources.length > 1 && displayItems.isNotEmpty
+            ? ''
+            : failures.values.toSet().join('；'),
       );
     }
 
@@ -1182,7 +1215,9 @@ class CatalogBrowser {
             entry.fresh = preview.fresh;
             entry.checkedAt = DateTime.now();
             if (preview.warning.isNotEmpty &&
-                !webViewOnlyCatalogSources.contains(source)) {
+                !webViewOnlyCatalogSources.contains(source) &&
+                !(group.sources.length > 1 &&
+                    aggregateCachedOnlyCatalogSources.contains(source))) {
               failures[source] = preview.warning;
             }
             _remember(source, preview.items);
@@ -1208,7 +1243,9 @@ class CatalogBrowser {
           entry.fresh = cached.fresh && cached.warning.isEmpty;
           entry.checkedAt = DateTime.now();
           if (cached.warning.isNotEmpty &&
-              !webViewOnlyCatalogSources.contains(source)) {
+              !webViewOnlyCatalogSources.contains(source) &&
+              !(group.sources.length > 1 &&
+                  aggregateCachedOnlyCatalogSources.contains(source))) {
             failures[source] = cached.warning;
           }
           if (requests[source]!.isEmpty) {
@@ -1245,6 +1282,8 @@ class CatalogBrowser {
       if (generation != session.generation) return;
       final entry = session.entries[source]!;
       if (webViewOnlyCatalogSources.contains(source) ||
+          (group.sources.length > 1 &&
+              aggregateCachedOnlyCatalogSources.contains(source)) ||
           (query.isNotEmpty &&
               group.sources.length > 1 &&
               aggregateSearchCachedOnlySources.contains(source))) {

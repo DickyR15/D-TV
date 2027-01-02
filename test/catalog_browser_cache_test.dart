@@ -150,6 +150,40 @@ class _AllSourcesRepository extends FixtureRepository {
   }
 }
 
+// Chen 2027-01-02: 全部站源 showed 目錄更新失敗，顯示上次內容,
+// retry cleared it, then it returned on a later refresh. One
+// source failing transiently (kkys here; 劇兔 native-asked in
+// the aggregate was another) must not flag the whole aggregate
+// while other rows are on screen; only a total failure reports.
+class _PartialFailureRepository extends FixtureRepository {
+  var kkysFails = true;
+
+  @override
+  Future<List<CatalogCategory>> categories(
+    String source, {
+    bool force = false,
+  }) async {
+    if (source == 'kkys' && kkysFails) throw AppFailure('連線逾時');
+    return const [CatalogCategory('', '全部')];
+  }
+
+  @override
+  Future<CatalogPage> catalog(
+    String source, {
+    int page = 1,
+    String query = '',
+    String category = '',
+    bool force = false,
+  }) async {
+    requests.add(source);
+    if (source == 'kkys' && kkysFails) throw AppFailure('連線逾時');
+    if (source == 'xykk') throw AppFailure('需要人機驗證');
+    return CatalogPage([
+      Drama(id: '$source:1', source: source, title: '作品'),
+    ], fresh: true);
+  }
+}
+
 class _ProgressiveRepository extends FixtureRepository {
   final slow = Completer<CatalogPage>();
 
@@ -341,6 +375,46 @@ void main() {
     );
     expect(await browser.loadCategories(group, force: true), isNull);
   });
+
+  test(
+    'aggregate partial failure shows rows without overall warning',
+    () async {
+      final repository = _PartialFailureRepository();
+      final browser = CatalogBrowser(repository);
+      final group = SourceGroup('all', '全部站源', [
+        SourceSite.hongguo,
+        SourceSite.byId('kkys'),
+        SourceSite.byId('xykk'),
+      ]);
+
+      // One menu fails, others load: no 部分分類暫未載入.
+      expect(await browser.loadCategories(group, force: true), isNull);
+
+      final page = await browser.load(group, useCache: true);
+      expect(page.items, isNotEmpty);
+      expect(page.warning, isEmpty);
+      // 劇兔 is never native-asked in the aggregate.
+      expect(repository.requests, isNot(contains('xykk')));
+
+      // Background refresh after the fresh window: the same
+      // transient failure must not bring the banner back.
+      final refreshed = await browser.load(group, useCache: true);
+      expect(refreshed.items, isNotEmpty);
+      expect(refreshed.warning, isEmpty);
+
+      // Total failure still reports formally.
+      repository.kkysFails = true;
+      final failing = _PartialFailureRepository();
+      final failingBrowser = CatalogBrowser(failing);
+      final onlyFailing = SourceGroup('all', '全部站源', [
+        SourceSite.byId('kkys'),
+      ]);
+      await expectLater(
+        failingBrowser.load(onlyFailing, force: true),
+        throwsA(isA<AppFailure>()),
+      );
+    },
+  );
 
   // Chen 2026-12-28: actor tap -> 全部站源搜尋 showed
   // 目錄載入失敗. Aggregate search must not native-search
